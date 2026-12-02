@@ -8,33 +8,35 @@ Kaswin 是开源的 Kaspa Layer-1 抽奖协议与单页网页应用，基于 [Si
 
 ## 核心特性
 
-- **100% 链上合约托管**：票款保管、开奖与派奖全部由 Kaspa L1 Covenant 强制执行，**0% 平台手续费**，仅需支付 Kaspa 网络矿工费。
-- **双资产插件化协议**：开箱支持两套 L1 Covenant 抽奖协议：
-  - **`kUSDT`（KCC-20，`kusdt-v2`）**：主网稳定币奖池，支持最多 8 条活动通道并发购票。
-  - **`KAS` / `TKAS`（`rolling-v1`）**：支持主网与 Testnet 10 的原生 KAS 奖池，采用单活动片 + 无限封存片记录购票历史。
-- **可独立验证的公平开奖**：封盘后基于未来链上区块承诺通过 `BLAKE2b-256` 确定性计算中奖票号。已开奖轮次详情页内置本地复算，并可一键导出零依赖 Python 3 离线验证脚本。
-- **零后端、可任意自托管**：构建产物为自包含静态网页（`dist/index.html` + `dist/kaspire-wc.js`），浏览器直连 Kaspa 节点（wRPC）与可选只读索引器。
-- **无需许可的结算与全额退款**：任何人均可推动封盘、开奖、派奖与退款；若封盘时未达最低开奖票数或开奖超时，全部票款与创建押金按合约规则原路退回。
+- **100% 链上合约托管**：票款保管、开奖、派奖与退款全部由 Kaspa L1 Covenant 强制执行，**0% 平台手续费**，仅需支付 Kaspa 网络矿工费。
+- **统一多资产协议（`kaswin-v3`）**：单套 11 模板 `M_SETTLE` 合约 DAG 同时支持原生 **`KAS` / `TKAS`** 与任意标准 **KCC-20** 代币（内置主网 `kUSDT`，自定义代币自动从链上解析 **KCC-23** 名称与小数位）。单轮支持最多 **1,024 个并行分片 × 每片 1,024 笔购买**、不限总票数，并通过 4 槽 Factory 合约免登记费自动公开发现。
+- **可独立验证的链上开奖**：封盘满 100 DAA 后，按选中链目标区块哈希前 7 字节大端序确定性计算中奖票号（`int(target_block_hash[:14], 16) % total_tickets + 1`）。已开奖轮次详情页内置本地复算，并可一键导出零依赖 Python 3 离线验证脚本。
+- **零后端、双路径发现**：构建产物为自包含静态网页（`dist/index.html` + `dist/kaspire-wc.js`），浏览器直连 Kaspa 节点（wRPC），同时支持只读 KCI 索引与零信任节点直连发现（`getUtxosByCovenantIds` 与 `getTransactionsByAcceptingBlock`）。
+- **无需许可的结算、自领保护期与全额退款**：任何人均可推进分片归集（由分片内置储备池支付即时归集激励）、开奖、12 小时开奖超时重掷或结算。开奖后赢家享有 **12 小时专属免激励自领期**，超时后他人可协助派奖并获得创建时设定的每片激励；到点售出不足 3 张时，票款与押金按原路全额退回。
 - **多钱包支持**：支持 **KasWare**、**Kastle**、**Kaspire**（WalletConnect）及只读收款地址；主网禁用内存明文私钥，Testnet 10 保留测试内存私钥。
 
 ## 工作原理
 
-1. **发起轮次**：选择 `kUSDT` 或 `KAS` 奖池、单张票价与开奖时长，并冻结 4 KAS 创建押金（轮次结束后原路退还创建者）。
-2. **购买彩票**：在封盘前任何人均可购票，购买记录写入链上 Covenant 分片。
-3. **封盘与开奖**：到达最早可封盘高度后，任何人可触发封盘；若满足最低票数要求，待目标区块达到确认深度后即可根据链上区块哈希确定性开奖。
-4. **派奖或退款**：开出中奖者后，任何人均可触发派奖（`rolling-v1` 支持连续批量派奖，`kusdt-v2` 按分片派奖）；未满最低票数或超时未开奖时，任何人均可触发全额原路退票。
+1. **发起轮次**：选择原生 `KAS` / `TKAS`、已知 KCC-20 代币（如主网 `kUSDT`）或任意自定义 KCC-20 合约 CID，设置单张票价、开奖时间及可选超时派奖激励，并冻结 **4 KAS** 可退创建押金（通过 Factory 自动上广场，免登记费）。
+2. **并行分片购票**：在开始归集前任何人均可购票；首购开新通道暂锁可退分片押金（原生币 **2 KAS**；KCC-20 为 **4 KAS**，含 2 KAS 账本 + 2 KAS 金库）及少量归集储备，结算后押金原路全额退回。
+3. **归集封盘与开奖**：到达开奖时间后，任何人可将活动分片归集为紧凑冻结片（`S_FROZEN`）并封盘（空轮可直接结束、不足 3 张直接进入原路退款）。封盘满 100 DAA 后，任何人可凭目标区块哈希触发链上开奖。
+4. **派奖或退款**：开奖后 12 小时内赢家免激励自领 100% 奖池；超时后他人可代推派奖获取激励。全部分片结清后，创建押金与各分片押金自动原路全额退回。
 
 ## 内置协议与合约 Profile
 
-每套内置协议均通过固定的 64 位十六进制 Contract Profile ID 锚定到构建产物中：
+本构建将 `kaswin-v3` 11 模板 `M_SETTLE` 协议按确定性 64 位十六进制 Contract Profile ID（`factory` 固定模板哈希）锚定至构建产物：
 
-| 协议 | 资产 | 支持网络 | 分片模型 | Contract Profile ID |
+| 协议 | 支持资产 | 支持网络 | 分片模型 | Contract Profile ID |
 |---|---|---|---|---|
-| `kusdt-v2` | `kUSDT` (KCC-20) | 主网 | 最多 8 条并发活动分片 | `39a29f4e215a2d264aa1dad63ec61b41633c7ff3822fe8e8c6d888b32d2e5445` |
-| `rolling-v1` | `KAS` / `TKAS` | 主网、Testnet 10 | 滚动活动分片 + 封存分片 | `b56bcd9cb654610b238a32bae25c41128ebd2837cc7a91b3ea835f8a102fc4e5` |
+| `kaswin-v3` | `KAS` / `TKAS` 及任意 KCC-20 代币 | 主网、Testnet 10 | 最多 1,024 并行分片 × 每片 1,024 笔 | `5f0e4e3e5070602d1166c01c9b0482b78f1f96c2d9ff8be1070b3068630eca1c` |
 
-- **Profile 隔离**：旧版或不同 Profile ID 创建的历史轮次会归入广场底部的「不兼容轮次」（只读），不会与当前轮次混用；如需操作历史 Profile 轮次，可使用 [Releases](https://github.com/agang0311/kaswin/releases) 中对应的历史构建产物。
-- **抗节点历史裁剪**：`DRAW` 完成后，即便节点裁剪了早期区块，只要浏览器本地缓存、KCI 索引器、REST 回退或导入/分享快照保有 `redeemScript` 原像，仍可继续完成剩余分片的派奖或退款。
+已锚定的 4 槽 Factory Covenant ID（详见 [network-pins.json](contracts/kaswin-v3/artifacts/network-pins.json)）：
+
+- **Kaspa 主网**：`c0cacc182193fc5e307ee9f1c7d38b35724095c8488ef6b3a11067fd4bfd6cbd`
+- **Testnet 10**：`fadca6dd09a23e5f559e89f754f4bdc702b730967fd868a62690360a362dd832`
+
+- **旧版 Profile 隔离**：`kaswin-v3` 前端不再兼容历史 `rolling-v1` 与 `kusdt-v2` 轮次；如需查看或操作旧 Profile 历史轮次，请使用 [Releases](https://github.com/agang0311/kaswin/releases) 中对应的历史构建产物。
+- **节点直连与抗历史裁剪**：未结清的 `kaswin-v3` 轮次始终在 `kaswinCid` 下保有活 Manager UTXO，支持无索引直连节点发现与核验；节点裁剪历史块后，客户端仍可借助本地缓存、KCI 索引或 REST 回退恢复 `redeemScript` 原像并完成结算。
 
 ## 本地构建与自托管
 
@@ -51,7 +53,7 @@ npm run build:tn10   # 默认 Testnet 10 产物
 
 ```text
 dist/
-  index.html           # 自包含单页应用（内嵌固定合约产物与 CSP 哈希）
+  index.html           # 自包含单页应用（内嵌固定 kaswin-v3 合约产物与 CSP 哈希）
   kaspire-wc.js        # 按需加载的 Kaspire WalletConnect 模块（SRI 校验）
   build-manifest.json  # 可复现的源码哈希、版本号与 compatibleProfiles 清单
   _headers             # 适用于静态托管（如 Cloudflare Pages）的安全响应头
@@ -61,18 +63,19 @@ dist/
 
 ## 安全模型与验证边界
 
-- **安全提示**：相关合约尚未经过第三方正式安全审计。参与主网资金交互前请先阅读合约规则并核对交易确认页明细。
-- **以节点核验为准**：在 Kaspa L1 上，交易被区块包含不等于被接受（accepted）。索引器与 REST 仅用于只读发现，客户端会对照已连接的 Kaspa 节点与协议规则独立核验 UTXO 状态与交易接受情况。
-- **密钥与金额精度**：主网不提供内存明文私钥，签名由钱包扩展或 Kaspire 移动端完成；所有金额均采用 `bigint` 或十进制字符串处理，避免浮点精度误差。
+- **以节点核验为准**：在 Kaspa L1 上，交易被区块包含不等于被接受（accepted）。索引器与 REST 仅用于只读发现，客户端会对照已连接的 Kaspa 节点与固定模板哈希独立核验 UTXO 状态与交易接受情况。
+- **随机性边界**：开奖依赖封盘后 100 DAA 的链上未来目标区块哈希，平台与轮次发起人无法干预结果；但在超高额奖池下，恰好挖出目标块的矿工理论上存在放弃区块奖励以重掷结果的博弈动机。
+- **密钥与金额精度**：主网禁用内存明文私钥，签名由钱包扩展或 Kaspire 移动端完成；所有金额均采用 `bigint` 或十进制字符串处理，避免浮点精度误差。
+- **审计说明**：相关合约尚未经过第三方商业安全审计。参与主网资金交互前请先阅读合约规则并核对交易确认页明细。
 
 ## 仓库结构
 
 ```text
-contracts/   SilverScript 合约源码、模板与固定产物（rolling-v1 与 kusdt-v2）
-scripts/     核心编解码/密码学/mass（TS）、协议插件、链连接、轮次控制器、钱包与索引器
+contracts/   SilverScript 合约源码、模板与固定产物（当前启用 kaswin-v3；rolling-v1 与 kusdt-v2 归档保留）
+scripts/     核心编解码/密码学/mass（TS）、协议插件（kaswin-v3）、链连接、轮次控制器、钱包与索引器
 web/         TypeScript 应用编排（app/）与视图、样式、多语言包（ui/）
-build/       核心 TS 编译、协议插件打包、单页静态构建与合约工具
-tests/       单元测试、合约/VM 审计与浏览器离线回归测试
+build/       核心 TS 编译、协议插件打包、单页静态构建与部署工具
+tests/       单元测试、合约/VM 校验、红队基线与浏览器离线回归测试
 docs/        架构设计、开发指南与协议规范文档
 ```
 
@@ -80,6 +83,7 @@ docs/        架构设计、开发指南与协议规范文档
 
 - [架构说明](docs/ARCHITECTURE.md)
 - [开发指南](docs/DEVELOPMENT.md)
-- [合约说明（`rolling-v1`）](contracts/README.md) · [合约说明（`kusdt-v2`）](contracts/kusdt-v2/README.md)
+- [Kaswin v3 合约说明（`kaswin-v3`）](contracts/kaswin-v3/README.md) · [Kaswin v3 统一协议规格](docs/V3-UNIFIED-SPEC.md)
+- [归档历史合约（`rolling-v1`）](contracts/README.md) · [归档历史合约（`kusdt-v2`）](contracts/kusdt-v2/README.md)
 - [运行时与协议脚本](scripts/README.md) · [网页客户端](web/README.md)
 - [更新日志与 Profile 兼容策略](CHANGELOG.md)

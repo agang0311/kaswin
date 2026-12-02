@@ -1,0 +1,107 @@
+pragma silverscript ^0.1.0;
+// Kaswin v3 — S_OPEN_KCC20 (Level 2: depends on S_FROZEN_HASH + KCC20_EXT_TEMPLATE_HASH + self-continuation).
+// Actions:
+//   1 = BUY_KCC20 (parallel KCC-20 purchase; zero-copy KCC-20 suffix from input 1 vault; appends COLLECT_PER_BUY_RESERVE)
+//   2 = COLLECT (co-executed with M_COLLECT_KCC20 in COLLECT_BATCH; releases COLLECT_BASE_RESERVE + (rc-1)*COLLECT_PER_BUY_RESERVE
+//                to executor immediately after closeDaa, leaving 100% of SHARD_LEDGER_DEPOSIT in S_FROZEN;
+//                produces compact 120B S_FROZEN when oldTickets >= 3, or preserves 1..2 records when oldTickets <= 2)
+contract KaswinV3ShardOpenKcc20(byte[] initialState) {
+    byte[] state = initialState;
+    int constant FEE_INPUTS = 8;
+    int constant FEE_OUTPUTS = 4;
+    byte[32] constant S_FROZEN_HASH = byte[32](0x{{S_FROZEN_HASH}});
+{{COMMON}}
+    entry spend(int action, int qty, byte[32] buyerPk, int ownTailBytes, int tailOff, int tailLen) {
+        require(tx.version == 1);
+        require(length(state) >= 152 && state.slice(0, 2) == byte[](0x1103));
+
+        int rc = U16(state, 114);
+        require(rc >= 1 && rc <= MAX_RECORDS_PER_SHARD && length(state) == 116 + 36 * rc);
+
+        int price = U63(state, 106);
+        int oldTickets = U32(state, 116 + 36 * (rc - 1));
+        int reserve = COLLECT_BASE_RESERVE + (rc - 1) * COLLECT_PER_BUY_RESERVE;
+        require(price >= PRICE_MIN_KCC20 && oldTickets >= 1 && oldTickets <= MAX_SHARD_TICKETS);
+        require(price <= TOKEN_AMOUNT_LIMIT / oldTickets);
+
+        byte[32] zero = ZERO;
+        byte[32] managerCid = byte[32](state.slice(2, 34));
+        byte[32] assetCid = byte[32](state.slice(42, 74));
+        require(managerCid != zero && assetCid != zero && assetCid != managerCid);
+
+        if (action == 1) {
+            // BUY_KCC20: parallel purchase on an existing open KCC-20 shard.
+            require(this.activeInputIndex == 0 && tx.inputs.length >= 3 && tx.inputs.length <= 8);
+            require(rc < MAX_RECORDS_PER_SHARD && qty >= 1 && qty <= MAX_SHARD_TICKETS - oldTickets);
+            require(buyerPk != zero && tailOff == 0 && tailLen == 0);
+
+            int newTickets = oldTickets + qty;
+            require(price <= TOKEN_AMOUNT_LIMIT / newTickets);
+
+            byte[32] selfCid = OpInputCovenantId(0);
+            require(selfCid != zero && selfCid != managerCid && selfCid != assetCid);
+            require(OpCovInputCount(selfCid) == 1 && OpCovInputIdx(selfCid, 0) == 0);
+            require(OpInputCovenantId(1) == assetCid && OpCovInputCount(assetCid) >= 2);
+            for (ii, 2, tx.inputs.length, 6) {
+                byte[32] c = OpInputCovenantId(ii);
+                require(c == zero || c == assetCid);
+            }
+
+            require(tx.inputs[0].value == SHARD_LEDGER_DEPOSIT + reserve);
+            byte[] tail = byte[](0x00);
+            { tail = selfTail(0, ownTailBytes); }
+
+            byte[] kcc20Suffix = byte[](0x00);
+            { kcc20Suffix = kcc20SuffixFromInput(1); }
+            { checkKcc20Input(1, assetCid, oldTickets * price, selfCid, byte[](0x04), kcc20Suffix, SHARD_VAULT_DEPOSIT); }
+            { checkKcc20Output(1, assetCid, newTickets * price, selfCid, byte[](0x04), kcc20Suffix, SHARD_VAULT_DEPOSIT, true); }
+
+            require(tx.outputs.length >= 2 && tx.outputs.length <= 4);
+            require(OpAuthOutputCount(0) == 1 && OpAuthOutputIdx(0, 0) == 0);
+            require(OpCovOutputCount(selfCid) == 1 && OpCovOutputIdx(selfCid, 0) == 0);
+            require(OpCovOutputCount(assetCid) == 1 || OpCovOutputCount(assetCid) == 2);
+
+            byte[] nextState = state.slice(0, 114)
+                + byte[]((rc + 1) as byte[4]).slice(0, 2)
+                + state.slice(116, length(state))
+                + byte[](newTickets as byte[8]).slice(0, 4)
+                + byte[](buyerPk);
+            require(tx.outputs[0].value == SHARD_LEDGER_DEPOSIT + reserve + COLLECT_PER_BUY_RESERVE);
+            require(tx.outputs[0].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(nextState, tail))));
+
+            for (oi, 2, tx.outputs.length, 2) {
+                byte[32] oc = OpOutputCovenantId(oi);
+                require((oc == zero || oc == assetCid) && tx.outputs[oi].value > 0 && tx.outputs[oi].value <= VALUE_LIMIT);
+            }
+            { checkFee(FEE_CAP); }
+        } else if (action == 2) {
+            // COLLECT (shard side): co-executed with M_COLLECT_KCC20 at input 0; releases collect reserve pool to executor.
+            int own = this.activeInputIndex;
+            require(own >= 1 && own <= MAX_BATCH);
+            require(qty == 0 && buyerPk == zero && ownTailBytes == 0);
+
+            byte[32] selfCid = OpInputCovenantId(own);
+            require(selfCid != zero && selfCid != managerCid && selfCid != assetCid);
+            require(OpInputCovenantId(0) == managerCid);
+            require(OpCovInputCount(selfCid) == 1 && OpCovInputIdx(selfCid, 0) == own);
+            require(OpAuthOutputCount(own) == 1 && OpAuthOutputIdx(own, 0) == own);
+            require(OpCovOutputCount(selfCid) == 1 && OpCovOutputIdx(selfCid, 0) == own);
+            require(tx.inputs[own].value == SHARD_LEDGER_DEPOSIT + reserve && tx.outputs[own].value == SHARD_LEDGER_DEPOSIT);
+
+            int sig0Len = OpTxInputScriptSigLen(0);
+            require(tailOff >= 0 && tailLen > 0 && tailOff + tailLen <= sig0Len && tailLen <= 250000);
+            byte[] nextTail = OpTxInputScriptSigSubstr(0, tailOff, tailOff + tailLen);
+            require(templateHash(byte[](0x6b), nextTail) == S_FROZEN_HASH);
+
+            byte[] frozenState = byte[](0x00);
+            if (oldTickets >= MIN_DRAW_TICKETS) {
+                frozenState = byte[](0x12) + state.slice(1, 114) + byte[](0x0000) + byte[](oldTickets as byte[8]).slice(0, 4);
+            } else {
+                frozenState = byte[](0x12) + state.slice(1, length(state));
+            }
+            require(tx.outputs[own].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(frozenState, nextTail))));
+        } else {
+            require(false);
+        }
+    }
+}

@@ -1,0 +1,230 @@
+pragma silverscript ^0.1.0;
+// Kaswin v3 — M_SETTLE_KAS (Level 1: unified payout & refund settlement for native KAS rounds).
+// Co-executes with k head S_FROZEN shards directly (no intermediate S_PAYOUT/S_REFUND UTXOs).
+// Keeps 1 live Manager UTXO under KASWIN_CID until final batch, then destroys Manager & refunds 4 KAS to creatorPk.
+// Actions:
+//   1 = PAYOUT_EXECUTOR_KAS (decision == 1; unlocked after 12h SELF_CLAIM_WINDOW_DAA; winner gets totalPrize - k*execReward)
+//   2 = PAYOUT_SELF_KAS     (decision == 1; immediate; 100% totalPrize to winner)
+//   3 = REFUND_ALL_KAS      (decision == 2; immediate; refunds all 1..2 tickets + shard deposits + 4 KAS creator deposit in 1 tx)
+contract KaswinV3ManagerSettleKas(byte[] initialState) {
+    byte[] state = initialState;
+    int constant FEE_INPUTS = {{BATCH_FEE_INPUTS}};
+    int constant FEE_OUTPUTS = {{SETTLE_KAS_FEE_OUTPUTS}};
+    byte[32] constant S_FROZEN_HASH = byte[32](0x{{S_FROZEN_HASH}});
+{{COMMON}}
+    entry spend(int action, int k, int ownTailBytes, int inDaa, byte[] data) {
+        require(tx.version == 1 && this.activeInputIndex == 0);
+        require(length(state) >= 186 && length(state) <= MAX_STATE_BYTES && state.slice(0, 2) == byte[](0x0303));
+        require(state.slice(100, 102) == byte[](0x0000) && state.slice(111, 114) == byte[](0x000000));
+
+        byte[32] zero = ZERO;
+        byte[32] managerCid = OpInputCovenantId(0);
+        byte[32] assetCid = byte[32](state.slice(10, 42));
+        require(managerCid != zero && assetCid == zero);
+
+        int price = U63(state, 74);
+        int execReward = U63(state, 82);
+        int remainingCount = U16(state, 98);
+        int totalTickets = U63(state, 102);
+        int decision = unsigned(state[110]);
+        byte[32] winnerPk = byte[32](state.slice(114, 146));
+        int unlockDaa = U63(state, 146);
+
+        require(price >= PRICE_MIN_KAS && price <= (VALUE_LIMIT - SHARD_KAS_DEPOSIT) / 2);
+        require(execReward >= 0 && execReward <= VALUE_LIMIT);
+        require(remainingCount >= 1 && remainingCount <= MAX_SHARDS && length(state) == 154 + 32 * remainingCount);
+        require(k >= 1 && k <= MAX_BATCH && k <= remainingCount);
+        require(length(data) == 4 + 4 * k);
+        int sFrozenTailLen = U32(data, 0);
+        require(sFrozenTailLen > 0 && sFrozenTailLen <= 250000);
+
+        require(OpCovInputCount(managerCid) == 1 && OpCovInputIdx(managerCid, 0) == 0);
+        require(tx.inputs[0].value == MANAGER_DEPOSIT);
+        require(tx.inputs.length >= 1 + k && tx.inputs.length <= 9 + k);
+        for (ii, 1 + k, tx.inputs.length, 8) {
+            require(OpInputCovenantId(ii) == zero);
+        }
+        { checkFee(FEE_CAP); }
+
+        byte[] roundAndAsset = state.slice(2, 42);
+        byte[] priceBytes = state.slice(74, 82);
+        byte[32] sFrozenHash = S_FROZEN_HASH;
+
+        if (decision == 1) {
+            // PAYOUT settlement (k in 1..MAX_BATCH): 1 combined output to winner + k deposit refunds to firstBuyerPk.
+            require((action == 1 || action == 2) && totalTickets >= MIN_DRAW_TICKETS && winnerPk != zero);
+            require(tx.outputs.length == 2 + k || tx.outputs.length == 3 + k);
+
+            int nextUnlockDaa = unlockDaa;
+            if (unlockDaa == 0) {
+                if (k < remainingCount) {
+                    require(inDaa == OpTxInputDaaScore(0) && inDaa >= 0 && inDaa < DAA_LIMIT - SELF_CLAIM_WINDOW_DAA);
+                    nextUnlockDaa = inDaa + SELF_CLAIM_WINDOW_DAA;
+                } else {
+                    require(inDaa == 0);
+                }
+            } else {
+                require(inDaa == 0 && unlockDaa > 0 && unlockDaa < DAA_LIMIT);
+            }
+            if (action == 1) {
+                if (unlockDaa == 0) {
+                    require(this.ageDaa >= SELF_CLAIM_WINDOW_DAA);
+                } else {
+                    require(tx.daa >= unlockDaa);
+                }
+            }
+
+            int totalPrize = 0;
+            for (j, 0, k, {{MAX_BATCH}}) {
+                int i = j + 1;
+                int cidOff = 154 + 32 * j;
+                byte[32] expectedCid = byte[32](state.slice(cidOff, cidOff + 32));
+                require(OpInputCovenantId(i) == expectedCid);
+
+                int sigLen = OpTxInputScriptSigLen(i);
+                int rLen = U32(data, 4 + 4 * j);
+                require(rLen >= sFrozenTailLen + 123 && rLen < sigLen && rLen <= 250000);
+                byte[] raw = OpTxInputScriptSigSubstr(i, sigLen - rLen, sigLen);
+                require(tx.inputs[i].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(raw)));
+                require(raw.slice(0, 2) == byte[](0x6b4c));
+                int n = unsigned(raw[2]);
+                require(n >= 120 && n <= 188 && 3 + n + sFrozenTailLen == rLen);
+                require(templateHash(byte[](0x6b), raw.slice(3 + n, rLen)) == sFrozenHash);
+
+                byte[] sf = raw.slice(3, 3 + n);
+                require(sf.slice(0, 2) == byte[](0x1203) && sf.slice(2, 34) == byte[](managerCid));
+                require(sf.slice(34, 74) == roundAndAsset && sf.slice(106, 114) == priceBytes);
+
+                int rc = U16(sf, 114);
+                int sTk = 0;
+                if (rc == 0) {
+                    require(n == 120);
+                    sTk = U32(sf, 116);
+                    require(sTk >= MIN_DRAW_TICKETS && sTk <= MAX_SHARD_TICKETS);
+                } else {
+                    require((rc == 1 || rc == 2) && n == 116 + 36 * rc);
+                    sTk = U32(sf, 116 + 36 * (rc - 1));
+                    require(sTk >= 1 && sTk <= 2);
+                }
+                require(price <= (VALUE_LIMIT - SHARD_KAS_DEPOSIT) / sTk);
+                int shardPrize = sTk * price;
+                require(tx.inputs[i].value == SHARD_KAS_DEPOSIT + shardPrize);
+                require(totalPrize <= VALUE_LIMIT - shardPrize);
+                totalPrize = totalPrize + shardPrize;
+
+                // Output i returns SHARD_KAS_DEPOSIT (2 KAS) to firstBuyerPk.
+                require(tx.outputs[i].value == SHARD_KAS_DEPOSIT && OpOutputCovenantId(i) == zero);
+                require(tx.outputs[i].scriptPubKey == byte[](new ScriptPubKeyP2PK(pubkey(sf.slice(74, 106)))));
+            }
+
+            int winnerAmt = totalPrize;
+            if (action == 1) {
+                int totalRew = execReward * k;
+                require(execReward > 0 && totalPrize > totalRew);
+                winnerAmt = totalPrize - totalRew;
+            }
+            { ordinaryP2PK(1 + k, winnerAmt, pubkey(winnerPk)); }
+
+            if (k < remainingCount) {
+                byte[] tail = byte[](0x00);
+                { tail = selfTail(0, ownTailBytes); }
+                byte[] nextState = state.slice(0, 98)
+                    + byte[]((remainingCount - k) as byte[4]).slice(0, 2)
+                    + state.slice(100, 146)
+                    + byte[](nextUnlockDaa as byte[8])
+                    + state.slice(154 + 32 * k, length(state));
+                require(OpAuthOutputCount(0) == 1 && OpAuthOutputIdx(0, 0) == 0);
+                require(OpCovOutputCount(managerCid) == 1 && OpCovOutputIdx(managerCid, 0) == 0);
+                require(tx.outputs[0].value == MANAGER_DEPOSIT);
+                require(tx.outputs[0].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(nextState, tail))));
+            } else {
+                require(ownTailBytes == 0 && OpAuthOutputCount(0) == 0 && OpCovOutputCount(managerCid) == 0);
+                { ordinaryP2PK(0, MANAGER_DEPOSIT, pubkey(state.slice(42, 74))); }
+            }
+
+            if (tx.outputs.length == 3 + k) {
+                require(OpOutputCovenantId(2 + k) == zero && tx.outputs[2 + k].value > 0 && tx.outputs[2 + k].value <= VALUE_LIMIT);
+            }
+        } else if (decision == 2) {
+            // REFUND settlement (1~2 total tickets -> settles all remaining shards + destroys Manager in 1 single tx).
+            require(action == 3 && ownTailBytes == 0 && inDaa == 0 && unlockDaa == 0 && winnerPk == zero);
+            require(totalTickets >= 1 && totalTickets < MIN_DRAW_TICKETS && remainingCount <= 2 && k == remainingCount);
+            require(tx.inputs.length >= 2 + k);
+            require(OpAuthOutputCount(0) == 0 && OpCovOutputCount(managerCid) == 0);
+            { ordinaryP2PK(0, MANAGER_DEPOSIT, pubkey(state.slice(42, 74))); }
+
+            if (k == 1) {
+                byte[32] cid0 = byte[32](state.slice(154, 186));
+                require(OpInputCovenantId(1) == cid0);
+                int sigLen0 = OpTxInputScriptSigLen(1);
+                int rLen0 = U32(data, 4);
+                require(rLen0 >= sFrozenTailLen + 155 && rLen0 < sigLen0 && rLen0 <= 250000);
+                byte[] raw0 = OpTxInputScriptSigSubstr(1, sigLen0 - rLen0, sigLen0);
+                require(tx.inputs[1].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(raw0)));
+                require(raw0.slice(0, 2) == byte[](0x6b4c));
+                int n0 = unsigned(raw0[2]);
+                require((n0 == 152 || n0 == 188) && 3 + n0 + sFrozenTailLen == rLen0);
+                require(templateHash(byte[](0x6b), raw0.slice(3 + n0, rLen0)) == sFrozenHash);
+
+                byte[] sf0 = raw0.slice(3, 3 + n0);
+                require(sf0.slice(0, 2) == byte[](0x1203) && sf0.slice(2, 34) == byte[](managerCid));
+                require(sf0.slice(34, 74) == roundAndAsset && sf0.slice(106, 114) == priceBytes);
+
+                int rc0 = U16(sf0, 114);
+                require((rc0 == 1 && n0 == 152) || (rc0 == 2 && n0 == 188));
+                int q0 = U32(sf0, 116);
+                { ordinaryP2PK(1, SHARD_KAS_DEPOSIT, pubkey(sf0.slice(74, 106))); }
+
+                if (rc0 == 1) {
+                    require(q0 == totalTickets && tx.inputs[1].value == SHARD_KAS_DEPOSIT + q0 * price);
+                    { ordinaryP2PK(2, q0 * price, pubkey(sf0.slice(120, 152))); }
+                    require(tx.outputs.length == 3 || tx.outputs.length == 4);
+                    if (tx.outputs.length == 4) {
+                        require(OpOutputCovenantId(3) == zero && tx.outputs[3].value > 0 && tx.outputs[3].value <= VALUE_LIMIT);
+                    }
+                } else {
+                    int cum1 = U32(sf0, 152);
+                    require(q0 == 1 && cum1 == 2 && totalTickets == 2 && tx.inputs[1].value == SHARD_KAS_DEPOSIT + 2 * price);
+                    { ordinaryP2PK(2, price, pubkey(sf0.slice(120, 152))); }
+                    { ordinaryP2PK(3, price, pubkey(sf0.slice(156, 188))); }
+                    require(tx.outputs.length == 4 || tx.outputs.length == 5);
+                    if (tx.outputs.length == 5) {
+                        require(OpOutputCovenantId(4) == zero && tx.outputs[4].value > 0 && tx.outputs[4].value <= VALUE_LIMIT);
+                    }
+                }
+            } else {
+                // k == 2: 2 shards, each MUST have rc == 1 and q0 == 1 (totalTickets == 2).
+                require(totalTickets == 2 && (tx.outputs.length == 5 || tx.outputs.length == 6));
+                for (j, 0, 2, 2) {
+                    int i = j + 1;
+                    int cidOff = 154 + 32 * j;
+                    byte[32] cidJ = byte[32](state.slice(cidOff, cidOff + 32));
+                    require(OpInputCovenantId(i) == cidJ);
+                    int sigLenJ = OpTxInputScriptSigLen(i);
+                    int rLenJ = U32(data, 4 + 4 * j);
+                    require(rLenJ == sFrozenTailLen + 155 && rLenJ < sigLenJ && rLenJ <= 250000);
+                    byte[] rawJ = OpTxInputScriptSigSubstr(i, sigLenJ - rLenJ, sigLenJ);
+                    require(tx.inputs[i].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(rawJ)));
+                    require(rawJ.slice(0, 3) == byte[](0x6b4c98));
+                    require(templateHash(byte[](0x6b), rawJ.slice(155, rLenJ)) == sFrozenHash);
+
+                    byte[] sfJ = rawJ.slice(3, 155);
+                    require(sfJ.slice(0, 2) == byte[](0x1203) && sfJ.slice(2, 34) == byte[](managerCid));
+                    require(sfJ.slice(34, 74) == roundAndAsset && sfJ.slice(106, 114) == priceBytes);
+                    require(U16(sfJ, 114) == 1 && U32(sfJ, 116) == 1 && tx.inputs[i].value == SHARD_KAS_DEPOSIT + price);
+
+                    // Output 1..2 = shard deposits to firstBuyerPk; Output 3..4 = ticket refunds to buyerPk.
+                    require(tx.outputs[i].value == SHARD_KAS_DEPOSIT && OpOutputCovenantId(i) == zero);
+                    require(tx.outputs[i].scriptPubKey == byte[](new ScriptPubKeyP2PK(pubkey(sfJ.slice(74, 106)))));
+                    require(tx.outputs[2 + i].value == price && OpOutputCovenantId(2 + i) == zero);
+                    require(tx.outputs[2 + i].scriptPubKey == byte[](new ScriptPubKeyP2PK(pubkey(sfJ.slice(120, 152)))));
+                }
+                if (tx.outputs.length == 6) {
+                    require(OpOutputCovenantId(5) == zero && tx.outputs[5].value > 0 && tx.outputs[5].value <= VALUE_LIMIT);
+                }
+            }
+        } else {
+            require(false);
+        }
+    }
+}

@@ -1,0 +1,101 @@
+pragma silverscript ^0.1.0;
+// Kaswin v3 — S_OPEN_KAS (Level 2: depends on S_FROZEN_HASH + self-continuation).
+// Actions:
+//   1 = BUY_KAS (parallel native KAS purchase; appends COLLECT_PER_BUY_RESERVE to shard collect pool)
+//   2 = COLLECT (co-executed with M_COLLECT_KAS in COLLECT_BATCH; releases COLLECT_BASE_RESERVE + (rc-1)*COLLECT_PER_BUY_RESERVE
+//                to executor immediately after closeDaa, leaving 100% of SHARD_KAS_DEPOSIT + pool in S_FROZEN;
+//                produces compact 120B S_FROZEN when oldTickets >= 3, or preserves 1..2 records when oldTickets <= 2)
+contract KaswinV3ShardOpenKas(byte[] initialState) {
+    byte[] state = initialState;
+    int constant FEE_INPUTS = 9;
+    int constant FEE_OUTPUTS = 2;
+    byte[32] constant S_FROZEN_HASH = byte[32](0x{{S_FROZEN_HASH}});
+{{COMMON}}
+    entry spend(int action, int qty, byte[32] buyerPk, int ownTailBytes, int tailOff, int tailLen) {
+        require(tx.version == 1);
+        require(length(state) >= 152 && state.slice(0, 2) == byte[](0x1103));
+
+        int rc = U16(state, 114);
+        require(rc >= 1 && rc <= MAX_RECORDS_PER_SHARD && length(state) == 116 + 36 * rc);
+
+        int price = U63(state, 106);
+        int oldTickets = U32(state, 116 + 36 * (rc - 1));
+        int reserve = COLLECT_BASE_RESERVE + (rc - 1) * COLLECT_PER_BUY_RESERVE;
+        require(price >= PRICE_MIN_KAS && oldTickets >= 1 && oldTickets <= MAX_SHARD_TICKETS);
+        require(price <= (VALUE_LIMIT - SHARD_KAS_DEPOSIT - reserve) / oldTickets);
+
+        byte[32] zero = ZERO;
+        byte[32] managerCid = byte[32](state.slice(2, 34));
+        byte[32] assetCid = byte[32](state.slice(42, 74));
+        require(managerCid != zero && assetCid == zero);
+
+        if (action == 1) {
+            // BUY_KAS: parallel purchase on an existing open native KAS shard.
+            require(this.activeInputIndex == 0 && tx.inputs.length >= 2 && tx.inputs.length <= 9);
+            require(rc < MAX_RECORDS_PER_SHARD && qty >= 1 && qty <= MAX_SHARD_TICKETS - oldTickets);
+            require(buyerPk != zero && tailOff == 0 && tailLen == 0);
+
+            int newTickets = oldTickets + qty;
+            int nextReserve = reserve + COLLECT_PER_BUY_RESERVE;
+            require(price <= (VALUE_LIMIT - SHARD_KAS_DEPOSIT - nextReserve) / newTickets);
+
+            byte[32] selfCid = OpInputCovenantId(0);
+            require(selfCid != zero && selfCid != managerCid);
+            require(OpCovInputCount(selfCid) == 1 && OpCovInputIdx(selfCid, 0) == 0);
+            for (ii, 1, tx.inputs.length, 8) {
+                require(OpInputCovenantId(ii) == zero);
+            }
+
+            require(tx.inputs[0].value == SHARD_KAS_DEPOSIT + reserve + oldTickets * price);
+            byte[] tail = byte[](0x00);
+            { tail = selfTail(0, ownTailBytes); }
+
+            require(tx.outputs.length == 1 || tx.outputs.length == 2);
+            require(OpAuthOutputCount(0) == 1 && OpAuthOutputIdx(0, 0) == 0);
+            require(OpCovOutputCount(selfCid) == 1 && OpCovOutputIdx(selfCid, 0) == 0);
+
+            byte[] nextState = state.slice(0, 114)
+                + byte[]((rc + 1) as byte[4]).slice(0, 2)
+                + state.slice(116, length(state))
+                + byte[](newTickets as byte[8]).slice(0, 4)
+                + byte[](buyerPk);
+            require(tx.outputs[0].value == SHARD_KAS_DEPOSIT + nextReserve + newTickets * price);
+            require(tx.outputs[0].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(nextState, tail))));
+
+            if (tx.outputs.length == 2) {
+                require(OpOutputCovenantId(1) == zero && tx.outputs[1].value > 0 && tx.outputs[1].value <= VALUE_LIMIT);
+            }
+            { checkFee(FEE_CAP); }
+        } else if (action == 2) {
+            // COLLECT (shard side): co-executed with M_COLLECT_KAS at input 0; releases collect reserve pool to executor.
+            int own = this.activeInputIndex;
+            require(own >= 1 && own <= MAX_BATCH);
+            require(qty == 0 && buyerPk == zero && ownTailBytes == 0);
+
+            byte[32] selfCid = OpInputCovenantId(own);
+            require(selfCid != zero && selfCid != managerCid);
+            require(OpInputCovenantId(0) == managerCid);
+            require(OpCovInputCount(selfCid) == 1 && OpCovInputIdx(selfCid, 0) == own);
+            require(OpAuthOutputCount(own) == 1 && OpAuthOutputIdx(own, 0) == own);
+            require(OpCovOutputCount(selfCid) == 1 && OpCovOutputIdx(selfCid, 0) == own);
+
+            int frozenVal = SHARD_KAS_DEPOSIT + oldTickets * price;
+            require(tx.inputs[own].value == frozenVal + reserve && tx.outputs[own].value == frozenVal);
+
+            int sig0Len = OpTxInputScriptSigLen(0);
+            require(tailOff >= 0 && tailLen > 0 && tailOff + tailLen <= sig0Len && tailLen <= 250000);
+            byte[] nextTail = OpTxInputScriptSigSubstr(0, tailOff, tailOff + tailLen);
+            require(templateHash(byte[](0x6b), nextTail) == S_FROZEN_HASH);
+
+            byte[] frozenState = byte[](0x00);
+            if (oldTickets >= MIN_DRAW_TICKETS) {
+                frozenState = byte[](0x12) + state.slice(1, 114) + byte[](0x0000) + byte[](oldTickets as byte[8]).slice(0, 4);
+            } else {
+                frozenState = byte[](0x12) + state.slice(1, length(state));
+            }
+            require(tx.outputs[own].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(frozenState, nextTail))));
+        } else {
+            require(false);
+        }
+    }
+}

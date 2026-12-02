@@ -1,78 +1,83 @@
-/** Build-time loader for installed covenant protocol artifacts.
- * Adding a new covenant protocol only requires registering its artifact loader here
- * and its runtime factory in scripts/protocols/installed.mjs — build.mjs and web/ stay untouched. */
+/** Build-time loader for installed covenant protocol artifacts (Kaswin v3 only, v0.1.4+). */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import assert from 'node:assert/strict';
+import {deflateRawSync} from 'node:zlib';
 
-export async function loadInstalledProtocolBundles(root, defaultNet) {
-  const {loadDeploymentProfile, TN10_PROFILE_ID} = await import('../scripts/contract/bundle.mjs');
-  const {profileToData} = await import('../scripts/contract/profile-data.mjs');
-  const {TN10_PROFILE_ID: CLIENT_PROFILE_ID} = await import('../scripts/contract/protocol.mjs');
-  const {verifyKcc20Suffix} = await import('../scripts/protocols/kusdt-v2/codec.mjs');
-  const {loadKusdtV2Profile} = await import('../scripts/protocols/kusdt-v2/profile.mjs');
+export async function loadInstalledProtocolBundles(root, defaultNet, {pack = false} = {}) {
+  const {verifyKcc20Suffix} = await import('../scripts/protocols/kcc20-core.mjs');
+  const {loadKaswinV3Profile} = await import('../scripts/protocols/kaswin-v3/profile.mjs');
   const {unhex} = await import('../scripts/core.mjs');
 
-  assert.equal(CLIENT_PROFILE_ID, TN10_PROFILE_ID, 'client/deployment Profile constants differ');
+  const kcc20SuffixRaw = JSON.parse(await fs.readFile(path.join(root, 'contracts/kusdt-v2/artifacts/kcc20-suffix.json'), 'utf8'));
+  const kcc20SuffixBytes = verifyKcc20Suffix(unhex(kcc20SuffixRaw.suffixHex));
 
-  // 1) Rolling v1 (KAS)
-  const rollingProfile = await loadDeploymentProfile();
-  const rollingData = profileToData(rollingProfile);
-  assert.equal(rollingData.id, TN10_PROFILE_ID);
-  assert.equal(rollingData.status, 'UNVALIDATED');
-
-  // 2) kUSDT v2 (256 parallel shards, KCC-20)
-  const kusdtPinsRaw = JSON.parse(await fs.readFile(path.join(root, 'contracts/kusdt-v2/artifacts/template-pins.json'), 'utf8'));
-  const kusdtKcc20SuffixRaw = JSON.parse(await fs.readFile(path.join(root, 'contracts/kusdt-v2/artifacts/kcc20-suffix.json'), 'utf8'));
-  verifyKcc20Suffix(unhex(kusdtKcc20SuffixRaw.suffixHex));
-  const kusdtArtifacts = {};
-  const kusdtExpectedHashes = {};
-  for (const name of kusdtPinsRaw.order) {
-    kusdtArtifacts[name] = JSON.parse(await fs.readFile(path.join(root, `contracts/kusdt-v2/artifacts/${name}.json`), 'utf8'));
-    kusdtExpectedHashes[name] = kusdtPinsRaw.templates[name].templateHash;
+  // Kaswin v3 (unified 11-template M_SETTLE DAG, KAS + KCC-20, 1024 parallel shards, 4-slot Factory)
+  const v3PinsRaw = JSON.parse(await fs.readFile(path.join(root, 'contracts/kaswin-v3/artifacts/template-pins.json'), 'utf8'));
+  const v3NetPinsRaw = JSON.parse(await fs.readFile(path.join(root, 'contracts/kaswin-v3/artifacts/network-pins.json'), 'utf8'));
+  const v3Artifacts = {};
+  const v3ExpectedHashes = {};
+  for (const name of v3PinsRaw.order) {
+    v3Artifacts[name] = JSON.parse(await fs.readFile(path.join(root, `contracts/kaswin-v3/artifacts/${name}.json`), 'utf8'));
+    v3ExpectedHashes[name] = v3PinsRaw.templates[name].templateHash;
   }
-  const kusdtProfile = loadKusdtV2Profile(kusdtArtifacts, {
-    kusdtCid: kusdtPinsRaw.kusdtCid,
-    expectedHashes: kusdtExpectedHashes,
+  const v3Profile = loadKaswinV3Profile(v3Artifacts, {
+    expectedHashes: v3ExpectedHashes,
   });
 
-  const protocolBundles = [
-    {
-      id: 'rolling-v1',
-      expectedProfileId: TN10_PROFILE_ID,
-      profileData: rollingData,
-    },
-    {
-      id: 'kusdt-v2',
-      expectedProfileId: kusdtProfile.id,
-      artifacts: kusdtArtifacts,
-      pins: {kusdtCid: kusdtPinsRaw.kusdtCid, templates: kusdtExpectedHashes},
-      kcc20SuffixHex: kusdtKcc20SuffixRaw.suffixHex,
-    },
-  ];
+  let v3Bundle;
+  if (pack) {
+    // Pack the 11 verified template tails + KCC-20 suffix into one deflate-raw blob (~9.8 KB b64 vs ~185 KB JSON).
+    // Browser startup inflates and still re-verifies every templateHash & BLAKE3 suffix hash before use.
+    const frames = [];
+    const chunks = [];
+    for (const name of v3PinsRaw.order) {
+      const fr = v3Profile.frames[name];
+      frames.push([name, fr.tail.length, fr.dispatchTag]);
+      chunks.push(Buffer.from(fr.tail));
+    }
+    chunks.push(Buffer.from(kcc20SuffixBytes));
+    const b64 = deflateRawSync(Buffer.concat(chunks), {level: 9}).toString('base64');
+    v3Bundle = {
+      id: 'kaswin-v3',
+      expectedProfileId: v3Profile.id,
+      packed: {frames, kcc20SuffixLen: kcc20SuffixBytes.length, b64},
+      pins: {templates: v3ExpectedHashes},
+      networkPins: v3NetPinsRaw.networks ?? {},
+      knownAssets: v3NetPinsRaw.knownAssets ?? {},
+    };
+  } else {
+    v3Bundle = {
+      id: 'kaswin-v3',
+      expectedProfileId: v3Profile.id,
+      artifacts: v3Artifacts,
+      pins: {templates: v3ExpectedHashes},
+      networkPins: v3NetPinsRaw.networks ?? {},
+      knownAssets: v3NetPinsRaw.knownAssets ?? {},
+      kcc20SuffixHex: kcc20SuffixRaw.suffixHex,
+    };
+  }
+
+  const protocolBundles = [v3Bundle];
 
   const contractInputPaths = [
     'build/protocol-bundles.mjs',
-    'contracts/pins.json',
-    'contracts/toolchain.json',
-    'contracts/kusdt-v2/artifacts/template-pins.json',
     'contracts/kusdt-v2/artifacts/kcc20-suffix.json',
-    ...kusdtPinsRaw.order.flatMap(n => [`contracts/kusdt-v2/artifacts/${n}.json`, `contracts/kusdt-v2/${n}.sil`]),
-    ...Object.keys(rollingProfile.frames).flatMap(m => [`contracts/artifacts/${m}.json`, `contracts/${m}.sil`]),
+    'contracts/kaswin-v3/artifacts/template-pins.json',
+    'contracts/kaswin-v3/artifacts/network-pins.json',
+    ...v3PinsRaw.order.flatMap(n => [`contracts/kaswin-v3/artifacts/${n}.json`, `contracts/kaswin-v3/${n}.sil`]),
   ];
 
   const compatibleProfiles = [
-    {protocolId: 'rolling-v1', name: `${defaultNet.unit} (Rolling v1)`, asset: defaultNet.unit, profileId: TN10_PROFILE_ID},
-    {protocolId: 'kusdt-v2', name: 'kUSDT v2 (KCC-20)', asset: 'kUSDT', profileId: kusdtProfile.id, tokenCovenantId: kusdtPinsRaw.kusdtCid},
+    {protocolId: 'kaswin-v3', name: `${defaultNet.unit} (Kaswin v3)`, asset: defaultNet.unit, profileId: v3Profile.id},
   ];
 
   return {
     protocolBundles,
-    defaultCreateProfileId: TN10_PROFILE_ID,
-    defaultUiCreateId: 'kusdt-v2',
-    primaryProfileId: TN10_PROFILE_ID,
-    primaryVersion: 'Rolling v1',
-    evidence: rollingData.status,
+    defaultCreateProfileId: v3Profile.id,
+    defaultUiCreateId: 'kaswin-v3',
+    primaryProfileId: v3Profile.id,
+    primaryVersion: 'Kaswin v3',
+    evidence: 'TN10_VERIFIED_UNAUDITED',
     compatibleProfiles,
     contractInputPaths,
   };

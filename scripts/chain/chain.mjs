@@ -92,6 +92,19 @@ export async function acceptedAt(rpc, txid, accepting) {
   return acceptanceFromPage(v, txid, accepting, sink);
 }
 
+/** Fast single-RTT acceptance fetch when selectedParentHash of `accepting` is already known (e.g. from search).
+ * Falls back to full two-RTT `acceptedAt` on any race/reorg/page mismatch. Same cryptographic verification via acceptanceFromPage. */
+export async function acceptedAtFast(rpc, txid, accepting, parentHash = null) {
+  if (typeof parentHash === 'string' && /^[0-9a-f]{64}$/.test(parentHash)) {
+    try {
+      hash32(txid); hash32(accepting); hash32(parentHash);
+      const v = await rpc.call('getVirtualChainFromBlockV2', {startHash: parentHash, dataVerbosityLevel: 'Full', minConfirmationCount: 0});
+      return acceptanceFromPage(v, txid, accepting, null);
+    } catch {}
+  }
+  return acceptedAt(rpc, txid, accepting);
+}
+
 /** Shared Full-page validation. A caller must bind the page to its node/connection context. */
 export function acceptanceFromPage(v, txid, accepting, sink = null) {
   hash32(txid); hash32(accepting);
@@ -150,6 +163,29 @@ export async function searchAccepted(rpc, txid, cursor, {pages = 40, sinkLagLimi
   }
   // Page budget exhausted before the tip: NOT a proof of absence (the reorg guard must not diagnose on this).
   return {accepting: null, cursor: at, complete: false};
+}
+
+/** Single-RTT forward acceptance search starting at `cursor` (skips redundant getBlock+getSinkBlueScore pre-check).
+ * Returns `{accepting, parentHash, cursor, complete}`. Falls back to `searchAccepted` if cursor/RPC rejects. */
+export async function fastSearchAccepted(rpc, txid, cursor, {pages = 4} = {}) {
+  hash32(txid); hash32(cursor);
+  let at = cursor;
+  for (let page = 0; page < pages; page++) {
+    const r = await rpc.call('getVirtualChainFromBlock', {startHash: at, includeAcceptedTransactionIds: true});
+    ensure(Array.isArray(r?.removedChainBlockHashes) && r.removedChainBlockHashes.length === 0, '查询期间游标被回滚', 'CURSOR_REORG');
+    ensure(Array.isArray(r.acceptedTransactionIds) && Array.isArray(r.addedChainBlockHashes) && r.addedChainBlockHashes.length <= 20000, 'SEARCH_PAGE');
+    for (const row of r.acceptedTransactionIds) {
+      if (row.acceptedTransactionIds?.includes(txid)) {
+        const accepting = hash32(row.acceptingBlockHash);
+        const idx = r.addedChainBlockHashes.indexOf(accepting);
+        const parentHash = idx > 0 ? hash32(r.addedChainBlockHashes[idx - 1]) : (idx === 0 ? at : null);
+        return {accepting, parentHash, cursor: at, complete: true};
+      }
+    }
+    if (!r.addedChainBlockHashes.length) return {accepting: null, parentHash: null, cursor: at, complete: true};
+    at = r.addedChainBlockHashes.at(-1);
+  }
+  return {accepting: null, parentHash: null, cursor: at, complete: false};
 }
 
 /** Mempool entry of `txid` on the connected node: {fee,isOrphan} in the transaction OR orphan pool, null when the node reports

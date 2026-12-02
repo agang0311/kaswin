@@ -29,7 +29,7 @@ const FORBIDDEN = [
   /\.test\.(mjs|ts)$/, /^scripts\/wallet\/(kasware|kastle|browser-test)\.mjs$/,
 ];
 /** Architectural gate: web/ presentation & wiring files may only import generic protocol contracts/registries, never concrete covenant implementations. */
-const WEB_FORBIDDEN_PROTOCOL_IMPORT = /^(?:\.\.\/)*scripts\/protocols\/(?!registry\.mjs$|installed\.mjs$|receipts\.mjs$)|^(?:\.\.\/)*scripts\/contract\/profile-data\.mjs$|^@kaswin\/.*profile/;
+const WEB_FORBIDDEN_PROTOCOL_IMPORT = /^(?:\.\.\/)*scripts\/protocols\/(?!registry\.mjs$|installed\.mjs$|installed-v3\.mjs$|receipts\.mjs$)|^(?:\.\.\/)*scripts\/contract\/profile-data\.mjs$|^@kaswin\/.*profile/;
 
 export function checkGraph(metafile) {
   const files = Object.keys(metafile.inputs);
@@ -65,7 +65,7 @@ export function typeCheckPage() {
 
 export async function buildKaswin({
   outDir = path.join(root, 'dist'),
-  mode = 'mainnet',
+  mode = 'tn10',
   defaults = {},
 } = {}) {
   assert.ok(mode === 'mainnet' || mode === 'tn10', 'Rolling supports --mode=mainnet or --mode=tn10');
@@ -83,7 +83,7 @@ export async function buildKaswin({
   const {TN10_GENESIS} = await import('../scripts/contract/protocol.mjs');
   typeCheckPage();
   assert.equal(TN10_GENESIS, TN10.genesis, 'client TN10 genesis differs from the network table');
-  const loaded = await loadInstalledProtocolBundles(root, defaultNet);
+  const loaded = await loadInstalledProtocolBundles(root, defaultNet, {pack: true});
 
   const wcResult = await esbuild.build({
     absWorkingDir: root, entryPoints: ['scripts/wallet/kaspire-wc-entry.mjs'], bundle: true, metafile: true, write: false,
@@ -121,6 +121,8 @@ export async function buildKaswin({
   });
   const sources = checkGraph(result.metafile);
   assert.ok(!sources.some(f => f.includes('@walletconnect/sign-client') || f.includes('node_modules/qrcode/')), 'KASPIRE_WC_STILL_IN_MAIN_BUNDLE');
+  assert.ok(!sources.some(f => f.startsWith('scripts/protocols/kusdt-v2')), 'LEGACY_KUSDT_V2_IN_MAIN_BUNDLE');
+  assert.ok(!sources.some(f => f === 'scripts/protocols/rolling-v1.mjs' || f === 'scripts/round/catchup.mjs' || f === 'scripts/round/round.mjs' || f === 'scripts/round/prepare.mjs' || f === 'scripts/tracking/intent.mjs'), 'LEGACY_ROLLING_IN_MAIN_BUNDLE');
   const js = result.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
   assert.ok(!/require\(["']node:|from["']node:/.test(js), 'OUTPUT_NODE_IMPORT');
   const cssRaw = await fs.readFile(path.join(root, 'web/ui/styles.css'), 'utf8');
@@ -138,7 +140,7 @@ export async function buildKaswin({
     .replace('__APP_VERSION__', appVersion)
     .replace('/* STYLES */', () => css)
     .replace('/* APPLICATION */', () => js);
-  assert.ok(sources.includes('scripts/core.mjs') && sources.includes('scripts/core/lib/transactions.js'), 'ROLLING_TS_CORE_NOT_WIRED');
+  assert.ok(sources.includes('scripts/core.mjs') && sources.includes('scripts/protocols/kaswin-v3.mjs'), 'KASWIN_V3_NOT_WIRED');
   const inputPaths = [...new Set([
     ...sources.filter(f => !f.startsWith('protocol-bundles:')),
     ...wcSources,
@@ -202,7 +204,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   assert.ok(args.every(allowed), 'Usage: node build/build.mjs [--mode=mainnet|tn10] [--out-dir=<dir>] [--mainnet-indexer=<url>] [--tn10-indexer=<url>] [--mainnet-node=<url>] [--tn10-node=<url>]');
   const {manifest, outDir} = await buildKaswin({
     outDir: out ? path.resolve(out.slice(10)) : undefined,
-    mode: mode ? mode.slice(7) : 'mainnet',
+    mode: mode ? mode.slice(7) : 'tn10',
     defaults: {
       mainnetNode: flag('mainnet-node'),
       tn10Node: flag('tn10-node'),

@@ -1,0 +1,179 @@
+pragma silverscript ^0.1.0;
+// Kaswin v3 — M_COLLECT_KCC20 (Level 3: dedicated COLLECT_BATCH template for KCC-20 rounds).
+// Appends one 40B batch summary per batch (blake2b(batchRaw) || runningTotal) and freezes shards >= 3 tickets into 120B compact S_FROZEN.
+// Immediately after closeDaa, releases each shard's collect reserve pool (COLLECT_BASE_RESERVE + (rc-1)*COLLECT_PER_BUY_RESERVE) to executor,
+// leaving 100% of SHARD_LEDGER_DEPOSIT intact in S_FROZEN.
+contract KaswinV3ManagerCollectKcc20(byte[] initialState) {
+    byte[] state = initialState;
+    int constant FEE_INPUTS = {{BATCH_FEE_INPUTS}};
+    int constant FEE_OUTPUTS = {{BATCH_FEE_OUTPUTS}};
+    byte[32] constant S_OPEN_KCC20_HASH = byte[32](0x{{S_OPEN_KCC20_HASH}});
+    byte[32] constant S_FROZEN_HASH = byte[32](0x{{S_FROZEN_HASH}});
+    byte[32] constant M_SEALED_HASH = byte[32](0x{{M_SEALED_HASH}});
+    byte[32] constant M_SETTLE_KCC20_HASH = byte[32](0x{{M_SETTLE_KCC20_HASH}});
+{{COMMON}}
+    entry spend(int ownTailBytes, byte[] shardTail, byte[] extraBytes, byte[] data) {
+        require(tx.version == 1 && this.activeInputIndex == 0);
+        require(length(state) >= 146 && length(state) <= MAX_STATE_BYTES);
+        require(state.slice(0, 2) == byte[](0x0403) && state.slice(110, 112) == byte[](0x0000));
+
+        byte[32] zero = ZERO;
+        byte[32] managerCid = OpInputCovenantId(0);
+        byte[32] assetCid = byte[32](state.slice(10, 42));
+        require(managerCid != zero && assetCid != zero && assetCid != managerCid);
+
+        int price = U63(state, 74);
+        int execReward = U63(state, 82);
+        int closeDaa = U63(state, 90);
+        int openedCount = U16(state, 98);
+        int cursor = U16(state, 100);
+        int totalTickets = U63(state, 102);
+        int batchCount = U16(state, 112);
+        require(price >= PRICE_MIN_KCC20 && price <= TOKEN_AMOUNT_LIMIT / 2);
+        require(execReward >= 0 && execReward <= TOKEN_AMOUNT_LIMIT);
+        require(closeDaa > 0 && closeDaa < DAA_LIMIT - REROLL_TIMEOUT_DAA);
+        require(openedCount >= 1 && openedCount <= MAX_SHARDS && cursor < openedCount);
+        require((cursor == 0 && batchCount == 0 && totalTickets == 0) || (cursor > 0 && batchCount >= 1 && batchCount <= cursor && totalTickets >= cursor));
+        require(length(state) == 114 + 32 * openedCount + 40 * batchCount);
+
+        require(tx.daa >= closeDaa);
+        require(length(data) >= 6);
+        int k = U16(data, 0);
+        int sOpenTailLen = U32(data, 2);
+        require(k >= 1 && k <= MAX_BATCH && cursor + k <= openedCount && sOpenTailLen > 0 && length(data) == 6 + 4 * k);
+        require(tx.inputs.length >= 1 + k && tx.inputs.length <= 9 + k);
+        require(tx.outputs.length == 1 + k || tx.outputs.length == 2 + k);
+
+        require(OpCovInputCount(managerCid) == 1 && OpCovInputIdx(managerCid, 0) == 0);
+        require(tx.inputs[0].value == MANAGER_DEPOSIT);
+        for (ii, 1 + k, tx.inputs.length, 8) {
+            require(OpInputCovenantId(ii) == zero);
+        }
+        { checkFee(FEE_CAP); }
+
+        require(length(shardTail) > 0 && shardTail.slice(0, 1) == byte[](0x6c));
+        require(templateHash(byte[](0x6b), shardTail) == S_FROZEN_HASH);
+        require(OpAuthOutputCount(0) == 1 && OpAuthOutputIdx(0, 0) == 0);
+        require(OpCovOutputCount(managerCid) == 1 && OpCovOutputIdx(managerCid, 0) == 0);
+        if (tx.outputs.length == 2 + k) {
+            require(OpOutputCovenantId(1 + k) == zero && tx.outputs[1 + k].value > 0 && tx.outputs[1 + k].value <= VALUE_LIMIT);
+        }
+
+        int runningTotal = totalTickets;
+        byte[] batchRaw = state.slice(0, 0);
+        byte[32] sOpenHash = S_OPEN_KCC20_HASH;
+        byte[] roundAndAsset = state.slice(2, 42);
+        byte[] priceBytes = state.slice(74, 82);
+        int maxShardState = 116 + 36 * MAX_RECORDS_PER_SHARD;
+
+        for (j, 0, k, {{MAX_BATCH}}) {
+            int i = j + 1;
+            int cidOff = 114 + 32 * (cursor + j);
+            byte[32] expectedCid = byte[32](state.slice(cidOff, cidOff + 32));
+            require(OpInputCovenantId(i) == expectedCid && OpOutputCovenantId(i) == expectedCid);
+
+            int sigLen = OpTxInputScriptSigLen(i);
+            int rLen = U32(data, 6 + 4 * j);
+            require(rLen > sOpenTailLen + 154 && rLen < sigLen && rLen <= 250000);
+            byte[] raw = OpTxInputScriptSigSubstr(i, sigLen - rLen, sigLen);
+            require(tx.inputs[i].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(raw)));
+            require(raw.slice(0, 1) == byte[](0x6b));
+
+            int tag = unsigned(raw[1]);
+            int off = 2;
+            int n = tag;
+            if (tag == 76) {
+                off = 3;
+                n = unsigned(raw[2]);
+                require(n > 75);
+            } else if (tag == 77) {
+                off = 4;
+                n = OpBin2Num(raw.slice(2, 4) + byte[](0x00));
+                require(n > 255);
+            } else if (tag == 78) {
+                off = 6;
+                n = OpBin2Num(raw.slice(2, 6) + byte[](0x00));
+                require(n > 65535);
+            } else {
+                require(false);
+            }
+            require(n >= 152 && n <= maxShardState && off + n + sOpenTailLen == rLen);
+            require(templateHash(byte[](0x6b), raw.slice(off + n, rLen)) == sOpenHash);
+
+            byte[] sOpen = raw.slice(off, off + n);
+            require(sOpen.slice(0, 2) == byte[](0x1103));
+            require(sOpen.slice(2, 34) == byte[](managerCid));
+            require(sOpen.slice(34, 74) == roundAndAsset);
+            require(sOpen.slice(106, 114) == priceBytes);
+
+            int rc = U16(sOpen, 114);
+            require(rc >= 1 && rc <= MAX_RECORDS_PER_SHARD && n == 116 + 36 * rc);
+
+            int reserve = COLLECT_BASE_RESERVE + (rc - 1) * COLLECT_PER_BUY_RESERVE;
+            require(tx.inputs[i].value == SHARD_LEDGER_DEPOSIT + reserve && tx.outputs[i].value == SHARD_LEDGER_DEPOSIT);
+
+            int shardTickets = U32(sOpen, 116 + 36 * (rc - 1));
+            require(shardTickets >= 1 && shardTickets <= MAX_SHARD_TICKETS && price <= TOKEN_AMOUNT_LIMIT / shardTickets);
+
+            byte[] frozenRedeem = byte[](0x00);
+            if (shardTickets >= MIN_DRAW_TICKETS) {
+                frozenRedeem = byte[](0x6b4c7812) + sOpen.slice(1, 114) + byte[](0x0000) + byte[](shardTickets as byte[8]).slice(0, 4) + shardTail;
+            } else {
+                frozenRedeem = raw.slice(0, off) + byte[](0x12) + sOpen.slice(1, n) + shardTail;
+            }
+            require(tx.outputs[i].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(frozenRedeem)));
+
+            runningTotal = runningTotal + shardTickets;
+            batchRaw = batchRaw + byte[](blake2b(sOpen)) + byte[](runningTotal as byte[8]);
+        }
+
+        byte[] batchEntry = byte[](blake2b(batchRaw)) + byte[](runningTotal as byte[8]);
+        int newCursor = cursor + k;
+        int newBatchCount = batchCount + 1;
+
+        if (newCursor < openedCount) {
+            require(length(extraBytes) == 0);
+            byte[] tail = byte[](0x00);
+            { tail = selfTail(0, ownTailBytes); }
+            byte[] nextState = state.slice(0, 100)
+                + byte[](newCursor as byte[4]).slice(0, 2)
+                + byte[](runningTotal as byte[8])
+                + byte[](0x0000)
+                + byte[](newBatchCount as byte[4]).slice(0, 2)
+                + state.slice(114, length(state))
+                + batchEntry;
+            require(tx.outputs[0].value == MANAGER_DEPOSIT);
+            require(tx.outputs[0].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(nextState, tail))));
+        } else {
+            require(ownTailBytes == 0);
+            if (runningTotal >= MIN_DRAW_TICKETS) {
+                require(templateHash(byte[](0x6b), extraBytes) == M_SEALED_HASH);
+                byte[] nextState = byte[](0x02)
+                    + state.slice(1, 100)
+                    + byte[](0x0000)
+                    + byte[](runningTotal as byte[8])
+                    + byte[](0x0000)
+                    + byte[](newBatchCount as byte[4]).slice(0, 2)
+                    + state.slice(114, length(state))
+                    + batchEntry;
+                require(tx.outputs[0].value == MANAGER_DEPOSIT);
+                require(tx.outputs[0].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(nextState, extraBytes))));
+            } else {
+                // 1~2 total tickets -> enter M_SETTLE_KCC20(REFUND) with O(1) shardCid[] slice and unlockDaa=0.
+                require(runningTotal >= 1 && openedCount <= 2);
+                require(templateHash(byte[](0x6b), extraBytes) == M_SETTLE_KCC20_HASH);
+                byte[] nextState = byte[](0x03)
+                    + state.slice(1, 100)
+                    + byte[](0x0000)
+                    + byte[](runningTotal as byte[8])
+                    + byte[](0x0200)
+                    + byte[](0x0000)
+                    + byte[](zero)
+                    + byte[](0x0000000000000000)
+                    + state.slice(114, 114 + 32 * openedCount);
+                require(tx.outputs[0].value == MANAGER_DEPOSIT);
+                require(tx.outputs[0].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(nextState, extraBytes))));
+            }
+        }
+    }
+}

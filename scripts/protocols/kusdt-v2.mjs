@@ -1274,8 +1274,9 @@ export function kusdtV2InteractiveModel(round, {isWinner = false} = {}) {
           return {
             shardId: s.shardCid,
             mode: 'payout',
+            amount: BigInt(s.tickets ?? 0) * price,
             selfPayoutOp: isWinner ? {action: 'PAYOUT_SELF', shardCid: s.shardCid} : null,
-            execPayoutOp: {action: 'PAYOUT_EXECUTOR', shardCid: s.shardCid},
+            execPayoutOp: !isWinner ? {action: 'PAYOUT_EXECUTOR', shardCid: s.shardCid} : null,
           };
         }),
       }
@@ -1380,8 +1381,11 @@ export function createKusdtV2Adapter({profile, kusdtCid = null, kcc20Suffix = nu
         shardSize: MAX_RECORDS_PER_SHARD,
         maxShards: MAX_SHARDS,
         creatorDepositSompi: MANAGER_DEPOSIT,
+        shardDepositSompi: 400_000_000n,
         minCloseMinutes: 1,
         maxCloseMinutes: 10080,
+        supportsRegistry: true,
+        supportsExecReward: false,
       });
     },
     roundFingerprint(r) {

@@ -12,21 +12,21 @@
 // templates KasWare uses for its blockstream links and that this project already uses for tn10.kaspa.stream.
 import {defineNetwork} from './network-schema.mjs';
 const nodes = [
-  'wss://kate.kaspa.red/kaspa/mainnet/wrpc/json',
   'wss://isla.kaspa.red/kaspa/mainnet/wrpc/json',
-  'wss://tess.kaspa.red/kaspa/mainnet/wrpc/json',
-  'wss://ivy.kaspa.green/kaspa/mainnet/wrpc/json',
-  'wss://dina.kaspa.green/kaspa/mainnet/wrpc/json',
-  'wss://eva.kaspa.green/kaspa/mainnet/wrpc/json',
   'wss://lena.kaspa.blue/kaspa/mainnet/wrpc/json',
   'wss://vivi.kaspa.blue/kaspa/mainnet/wrpc/json',
+  'wss://dina.kaspa.green/kaspa/mainnet/wrpc/json',
+  'wss://kate.kaspa.red/kaspa/mainnet/wrpc/json',
+  'wss://tess.kaspa.red/kaspa/mainnet/wrpc/json',
+  'wss://eva.kaspa.green/kaspa/mainnet/wrpc/json',
 ];
+const indexer = 'https://indexer.kaspay.top/mainnet';
 export const MAINNET = defineNetwork({
   key: 'mainnet', label: 'Kaspa mainnet', unit: 'KAS', networkId: 'mainnet',
   genesis: '58c2d4199e21f910d1571d114969cecef48f09f934d42ccb6a281a15868f2999',
   addressPrefix: 'kaspa', kaswareNetwork: 'kaspa_mainnet',
   rest: 'https://api.kaspa.org', explorer: 'https://kaspa.stream',
-  nodes, indexer: 'https://indexer.kaspay.top/mainnet', web: {nodes, indexer: 'https://indexer.kaspay.top/mainnet', legacyConfig: false},
+  nodes, indexer, web: {nodes, indexer, legacyConfig: false},
   registry: {address: 'kaspa:qzccgw790r0mnfe9uvy7nwd7a8990029ycg8e0manehhgruqm2r9v528nz0qr',
     spk: {version: 0, script: '20b1843bc578dfb9a725e309e9b9bee9ca57bd4526107cbf7d9e6f740f80da8656ac'}},
   maxFeePerTx: 50_000_000n,

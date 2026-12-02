@@ -1,0 +1,131 @@
+pragma silverscript ^0.1.0;
+// Kaswin v3 — M_OPEN_KCC20 (Level 4 slim: depends on S_OPEN_KCC20_HASH, M_COLLECT_KCC20_HASH, KCC20 + self-continuation).
+// Actions:
+//   1 = OPEN_SHARD_KCC20 (create KCC-20 shard + vault + first purchase; zero-copy KCC-20 suffix from buyer input)
+//   2 = EMPTY_CLOSE (0-ticket round settlement after closeDaa; refunds 4 KAS to creatorPk)
+//   3 = START_COLLECT (transitions M_OPEN_KCC20 -> M_COLLECT_KCC20 after closeDaa when openedCount > 0)
+contract KaswinV3ManagerOpenKcc20(byte[] initialState) {
+    byte[] state = initialState;
+    int constant FEE_INPUTS = 8;
+    int constant FEE_OUTPUTS = 5;
+    byte[32] constant S_OPEN_KCC20_HASH = byte[32](0x{{S_OPEN_KCC20_HASH}});
+    byte[32] constant M_COLLECT_KCC20_HASH = byte[32](0x{{M_COLLECT_KCC20_HASH}});
+{{COMMON}}
+    entry spend(int action, int ownTailBytes, byte[] nextTail, byte[] data) {
+        require(tx.version == 1 && this.activeInputIndex == 0);
+        require(length(state) >= 114 && length(state) <= MAX_STATE_BYTES);
+        require(state.slice(0, 2) == byte[](0x0103));
+        require(state.slice(100, 114) == byte[](0x0000000000000000000000000000));
+
+        byte[32] zero = ZERO;
+        byte[32] managerCid = OpInputCovenantId(0);
+        byte[32] assetCid = byte[32](state.slice(10, 42));
+        require(managerCid != zero && assetCid != zero && assetCid != managerCid);
+
+        int price = U63(state, 74);
+        int execReward = U63(state, 82);
+        int closeDaa = U63(state, 90);
+        int openedCount = U16(state, 98);
+        require(price >= PRICE_MIN_KCC20 && price <= TOKEN_AMOUNT_LIMIT / 2);
+        require(execReward >= 0 && execReward <= TOKEN_AMOUNT_LIMIT);
+        require(closeDaa > 0 && closeDaa < DAA_LIMIT - REROLL_TIMEOUT_DAA);
+        require(openedCount <= MAX_SHARDS && length(state) == 114 + 32 * openedCount);
+
+        require(OpCovInputCount(managerCid) == 1 && OpCovInputIdx(managerCid, 0) == 0);
+        require(tx.inputs[0].value == MANAGER_DEPOSIT);
+        { checkFee(FEE_CAP); }
+
+        if (action == 1) {
+            // OPEN_SHARD_KCC20: nextTail = sOpenKcc20Tail, data = qty(u32) || buyerPk(32B).
+            require(openedCount < MAX_SHARDS && length(data) == 36);
+            require(tx.inputs.length >= 3 && tx.inputs.length <= 8);
+            require(tx.outputs.length >= 3 && tx.outputs.length <= 5);
+
+            int qty = U32(data, 0);
+            byte[32] buyerPk = byte[32](data.slice(4, 36));
+            require(qty >= 1 && qty <= MAX_SHARD_TICKETS && buyerPk != zero && price <= TOKEN_AMOUNT_LIMIT / qty);
+
+            require(OpInputCovenantId(1) == zero && OpCovInputCount(assetCid) >= 1);
+            int kccInIdx = OpCovInputIdx(assetCid, 0);
+            require(kccInIdx >= 2);
+            for (ii, 2, tx.inputs.length, 6) {
+                byte[32] c = OpInputCovenantId(ii);
+                require(c == zero || c == assetCid);
+            }
+
+            require(OpAuthOutputCount(0) == 1 && OpAuthOutputIdx(0, 0) == 0);
+            require(OpCovOutputCount(managerCid) == 1 && OpCovOutputIdx(managerCid, 0) == 0);
+
+            // 1. Assemble 152B initial S_OPEN_KCC20 state and verify output 1 + S_OPEN_KCC20_HASH + genesis authInput=1.
+            require(templateHash(byte[](0x6b), nextTail) == S_OPEN_KCC20_HASH);
+            byte[] initShard = byte[](0x1103)
+                + byte[](managerCid)
+                + state.slice(2, 42)
+                + byte[](buyerPk)
+                + state.slice(74, 82)
+                + byte[](0x0100)
+                + byte[](qty as byte[8]).slice(0, 4)
+                + byte[](buyerPk);
+            byte[] initSpk = byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(initShard, nextTail)));
+            int shardLedgerVal = SHARD_LEDGER_DEPOSIT + COLLECT_BASE_RESERVE;
+            require(tx.outputs[1].value == shardLedgerVal && tx.outputs[1].scriptPubKey == initSpk);
+
+            byte[32] shardCid = OpOutputCovenantId(1);
+            require(shardCid != zero && shardCid != managerCid && shardCid != assetCid);
+            { checkShardGenesis1(shardCid, shardLedgerVal, initSpk); }
+
+            // 2. Zero-copy extract KCC-20 suffix from buyer KCC-20 input and verify genuine vault at output 2.
+            byte[] kcc20Suffix = byte[](0x00);
+            { kcc20Suffix = kcc20SuffixFromInput(kccInIdx); }
+            { checkKcc20Output(2, assetCid, qty * price, shardCid, byte[](0x04), kcc20Suffix, SHARD_VAULT_DEPOSIT, true); }
+            require(OpCovOutputCount(assetCid) == 1 || OpCovOutputCount(assetCid) == 2);
+            for (oi, 3, tx.outputs.length, 2) {
+                byte[32] oc = OpOutputCovenantId(oi);
+                require((oc == zero || oc == assetCid) && tx.outputs[oi].value > 0 && tx.outputs[oi].value <= VALUE_LIMIT);
+            }
+
+            // 3. Append 32B shardCid to directory and verify output 0.
+            byte[] tail = byte[](0x00);
+            { tail = selfTail(0, ownTailBytes); }
+            byte[] nextState = state.slice(0, 98)
+                + byte[]((openedCount + 1) as byte[4]).slice(0, 2)
+                + state.slice(100, length(state))
+                + byte[](shardCid);
+            require(tx.outputs[0].value == MANAGER_DEPOSIT);
+            require(tx.outputs[0].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(nextState, tail))));
+        } else if (action == 2) {
+            // EMPTY_CLOSE: 0-ticket round settlement after closeDaa.
+            require(tx.daa >= closeDaa);
+            require(openedCount == 0);
+            require(ownTailBytes == 0 && length(nextTail) == 0 && length(data) == 0);
+            require(tx.inputs.length >= 1 && tx.inputs.length <= 8 && (tx.outputs.length == 1 || tx.outputs.length == 2));
+            for (ii, 1, tx.inputs.length, 7) {
+                require(OpInputCovenantId(ii) == zero);
+            }
+            require(OpAuthOutputCount(0) == 0 && OpCovOutputCount(managerCid) == 0);
+            { ordinaryP2PK(0, MANAGER_DEPOSIT, pubkey(state.slice(42, 74))); }
+            if (tx.outputs.length == 2) {
+                require(OpOutputCovenantId(1) == zero && tx.outputs[1].value > 0 && tx.outputs[1].value <= VALUE_LIMIT);
+            }
+        } else if (action == 3) {
+            // START_COLLECT: enter M_COLLECT_KCC20 after closeDaa when openedCount > 0.
+            require(tx.daa >= closeDaa);
+            require(openedCount > 0 && ownTailBytes == 0 && length(data) == 0);
+            require(tx.inputs.length >= 1 && tx.inputs.length <= 8 && (tx.outputs.length == 1 || tx.outputs.length == 2));
+            for (ii, 1, tx.inputs.length, 7) {
+                require(OpInputCovenantId(ii) == zero);
+            }
+            require(OpAuthOutputCount(0) == 1 && OpAuthOutputIdx(0, 0) == 0);
+            require(OpCovOutputCount(managerCid) == 1 && OpCovOutputIdx(managerCid, 0) == 0);
+            require(templateHash(byte[](0x6b), nextTail) == M_COLLECT_KCC20_HASH);
+            byte[] nextState = byte[](0x04) + state.slice(1, length(state));
+            require(tx.outputs[0].value == MANAGER_DEPOSIT);
+            require(tx.outputs[0].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(nextState, nextTail))));
+            if (tx.outputs.length == 2) {
+                require(OpOutputCovenantId(1) == zero && tx.outputs[1].value > 0 && tx.outputs[1].value <= VALUE_LIMIT);
+            }
+        } else {
+            require(false);
+        }
+    }
+}

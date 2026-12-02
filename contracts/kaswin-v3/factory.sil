@@ -1,0 +1,197 @@
+pragma silverscript ^0.1.0;
+// Kaswin v3 — FACTORY (Level 5 root: depends on slim M_OPEN_KAS_HASH, M_OPEN_KCC20_HASH + self-continuation).
+// 4 parallel slots created in one-time FACTORY_GENESIS sharing global KASWIN_CID (stride = 4, 4 KAS permanent lock/slot).
+// Action: CREATE_ROUND (mints a new 114B M_OPEN_KAS or M_OPEN_KCC20 sharing KASWIN_CID with unique roundId).
+contract KaswinV3Factory(byte[] initialState) {
+    byte[] state = initialState;
+    int constant FEE_INPUTS = 9;
+    int constant FEE_OUTPUTS = 3;
+    byte[32] constant M_OPEN_KAS_HASH = byte[32](0xadfa379c782eefede796489b389ec963764a42ecdc674d8fa4a769de48fd1650);
+    byte[32] constant M_OPEN_KCC20_HASH = byte[32](0x46e6c730a72dd0dd887be5c20f7566e3c5ddc25beb7685f6f0ccf4d127b88458);
+    // Shared constants and stack-conscious helpers for Kaswin v3 unified raffle protocol (fee-optimized 14-template DAG).
+    // SilverScript 1.0.1 inlines every function and retains locals until the enclosing block ends (244-item stack limit).
+    // Call multi-local helpers inside dedicated `{ }` blocks and avoid helper calls inside unrolled loops.
+    // U16/U32/U63 are stack-neutral source macros expanded by prepare-sources.mjs.
+    byte[32] constant ZERO = byte[32](0x0000000000000000000000000000000000000000000000000000000000000000);
+    byte[32] constant KCC20_EXT_TEMPLATE_HASH = byte[32](0x734850b0af0aeef49f009167bf9ddd238fd8c5cdbe214234f97181ac6f5cc498);
+    byte[] constant KCC20_PREFIX = byte[](0x6b209703112ee6e3555107cd168858992b77d3b74f655205b2b463b1f9ec2ec73cf7);
+    int constant KCC20_SUFFIX_LEN = 3885;
+
+    int constant FACTORY_DEPOSIT = 400000000;
+    int constant FACTORY_STRIDE = 4;
+    int constant MANAGER_DEPOSIT = 400000000;
+    int constant SHARD_KAS_DEPOSIT = 200000000;
+    int constant SHARD_LEDGER_DEPOSIT = 200000000;
+    int constant SHARD_VAULT_DEPOSIT = 200000000;
+    int constant SHARD_KCC20_TOTAL_DEPOSIT = 400000000;
+    int constant COLLECT_BASE_RESERVE = 8000000;
+    int constant COLLECT_PER_BUY_RESERVE = 20000;
+    int constant WINNER_CARRIER_MIN = 150000000;
+    int constant PRICE_MIN_KAS = 100000000;
+    int constant PRICE_MIN_KCC20 = 1;
+
+    int constant MAX_SHARDS = 1024;
+    int constant MAX_RECORDS_PER_SHARD = 1024;
+    int constant MAX_SHARD_TICKETS = 2147483647;
+    int constant MAX_BATCH = 8;
+    int constant MIN_DRAW_TICKETS = 3;
+    int constant MAX_DURATION_DAA = 315360000;
+    int constant DRAW_DELAY_DAA = 100;
+    int constant REROLL_TIMEOUT_DAA = 432000;
+    int constant SELF_CLAIM_WINDOW_DAA = 432000;
+    int constant FEE_CAP = 50000000;
+
+    int constant MAX_STATE_BYTES = 73842;
+    int constant VALUE_LIMIT = 9000000000000000;
+    int constant DAA_LIMIT = 500000000000;
+    int constant TOKEN_AMOUNT_LIMIT = 1000000000000000000;
+
+    function pushState(byte[] b): byte[] {
+        int n = length(b);
+        require(n > 0 && n <= MAX_STATE_BYTES);
+        // Use 4-byte signed OpNum2Bin slices so lengths >= 128 or >= 32768 never overflow signed 1B/2B encoding.
+        byte[] prefix = byte[](0x4e) + byte[](n as byte[4]);
+        if (n <= 75) { prefix = byte[](n as byte[4]).slice(0, 1); }
+        else if (n <= 255) { prefix = byte[](0x4c) + byte[](n as byte[4]).slice(0, 1); }
+        else if (n <= 65535) { prefix = byte[](0x4d) + byte[](n as byte[4]).slice(0, 2); }
+        return prefix + b;
+    }
+
+    function scriptFor(byte[] b, byte[] tail): byte[] {
+        require(length(tail) > 0 && tail.slice(0, 1) == byte[](0x6c));
+        return byte[](0x6b) + pushState(b) + tail;
+    }
+
+    function selfTail(int idx, int n): byte[] {
+        int len = OpTxInputScriptSigLen(idx);
+        require(n > 0 && n < len && n <= 250000);
+        byte[] tail = OpTxInputScriptSigSubstr(idx, len - n, len);
+        require(tx.inputs[idx].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(state, tail))));
+        return tail;
+    }
+
+    function kcc20SuffixFromInput(int idx): byte[] {
+        // Zero-copy extraction of standard 3885B KCC-20 suffix from the end of an existing KCC-20 input scriptSig.
+        int len = OpTxInputScriptSigLen(idx);
+        require(len > KCC20_SUFFIX_LEN);
+        byte[] suffix = OpTxInputScriptSigSubstr(idx, len - KCC20_SUFFIX_LEN, len);
+        require(templateHash(KCC20_PREFIX, suffix) == KCC20_EXT_TEMPLATE_HASH);
+        return suffix;
+    }
+
+    function kcc20Spk(int amount, byte[32] owner, byte[] ownerScheme, byte[] suffix): byte[] {
+        require(amount > 0 && amount <= TOKEN_AMOUNT_LIMIT && length(ownerScheme) == 1);
+        byte[] encoded = byte[](0x08) + byte[](amount as byte[8])
+            + byte[](0x20) + byte[](owner)
+            + byte[](0x01) + ownerScheme
+            + byte[](0x0100)
+            + byte[](0x20) + byte[](ZERO)
+            + byte[](0x20) + byte[](ZERO);
+        return byte[](new ScriptPubKeyP2SHFromRedeemScript(KCC20_PREFIX + encoded + suffix));
+    }
+
+    function checkKcc20Input(int idx, byte[32] assetCid, int amount, byte[32] owner, byte[] ownerScheme, byte[] suffix, int expectedValue) {
+        require(OpInputCovenantId(idx) == assetCid);
+        require(tx.inputs[idx].value == expectedValue);
+        require(tx.inputs[idx].scriptPubKey == kcc20Spk(amount, owner, ownerScheme, suffix));
+    }
+
+    function checkKcc20Output(int idx, byte[32] assetCid, int amount, byte[32] owner, byte[] ownerScheme, byte[] suffix, int minValue, bool exactValue) {
+        require(OpOutputCovenantId(idx) == assetCid);
+        if (exactValue) { require(tx.outputs[idx].value == minValue); }
+        else { require(tx.outputs[idx].value >= minValue && tx.outputs[idx].value <= VALUE_LIMIT); }
+        require(tx.outputs[idx].scriptPubKey == kcc20Spk(amount, owner, ownerScheme, suffix));
+    }
+
+    function ordinaryP2PK(int i, int value, pubkey key) {
+        require(value > 0 && value <= VALUE_LIMIT && tx.outputs[i].value == value);
+        require(tx.outputs[i].scriptPubKey == byte[](new ScriptPubKeyP2PK(key)) && OpOutputCovenantId(i) == ZERO);
+    }
+
+    function checkShardGenesis1(byte[32] shardCid, int outVal, byte[] outSpk) {
+        // Proves output 1 is the sole genesis output authorized by input 1 (closes [L-02] in silverc 1.0.1).
+        require(OpCovInputCount(shardCid) == 0);
+        byte[] preimage = byte[](tx.inputs[1].outpointTxId)
+            + byte[](tx.inputs[1].outpointIndex as byte[8]).slice(0, 4)
+            + byte[](0x0100000000000000)
+            + byte[](0x01000000)
+            + byte[](outVal as byte[8])
+            + outSpk.slice(0, 2)
+            + byte[](0x2300000000000000)
+            + outSpk.slice(2, 37);
+        require(blake2bWithKey(preimage, byte[]("CovenantID")) == shardCid);
+    }
+
+    function checkFee(int cap) {
+        require(tx.outputs.length >= 1);
+        int vi = 0;
+        int vo = 0;
+        for (fi, 0, tx.inputs.length, FEE_INPUTS) { vi = vi + tx.inputs[fi].value; }
+        for (fo, 0, tx.outputs.length, FEE_OUTPUTS) { vo = vo + tx.outputs[fo].value; }
+        require(vi > vo && vi - vo <= cap);
+    }
+
+    entry spend(byte[32] assetCid, byte[32] creatorPk, int price, int execReward, int closeDaa, int nowDaa, int ownTailBytes, byte[] mgrTail) {
+        require(tx.version == 1 && this.activeInputIndex == 0);
+        require(tx.inputs.length >= 2 && tx.inputs.length <= 9);
+        require(tx.outputs.length == 2 || tx.outputs.length == 3);
+        require(length(state) == 12 && state.slice(0, 2) == byte[](0x0003));
+
+        int roundId = OpBin2Num(state.slice(2, (2) + 8));
+        int stride = OpBin2Num(state.slice(10, (10) + 2) + byte[](0x00));
+        require(roundId >= 0 && roundId <= 9000000000000000 && stride == FACTORY_STRIDE);
+
+        byte[32] zero = ZERO;
+        byte[32] kaswinCid = OpInputCovenantId(0);
+        require(kaswinCid != zero && creatorPk != zero);
+        require(OpCovInputCount(kaswinCid) == 1 && OpCovInputIdx(kaswinCid, 0) == 0);
+        for (ii, 1, tx.inputs.length, 8) {
+            require(OpInputCovenantId(ii) == zero);
+        }
+        require(tx.inputs[0].value == FACTORY_DEPOSIT);
+
+        // Enforce 1-year maximum round duration via CLTV lower bound on nowDaa.
+        require(nowDaa > 0 && nowDaa < DAA_LIMIT - REROLL_TIMEOUT_DAA);
+        require(tx.daa >= nowDaa);
+        require(closeDaa > nowDaa && closeDaa <= nowDaa + MAX_DURATION_DAA && closeDaa < DAA_LIMIT - REROLL_TIMEOUT_DAA);
+
+        // Route asset parameters and manager template hash.
+        if (assetCid == zero) {
+            require(price >= PRICE_MIN_KAS && price <= (VALUE_LIMIT - SHARD_KAS_DEPOSIT - COLLECT_BASE_RESERVE - COLLECT_PER_BUY_RESERVE) / 2);
+            require(execReward >= 0 && execReward <= VALUE_LIMIT);
+            require(templateHash(byte[](0x6b), mgrTail) == M_OPEN_KAS_HASH);
+        } else {
+            require(assetCid != kaswinCid);
+            require(price >= PRICE_MIN_KCC20 && price <= TOKEN_AMOUNT_LIMIT / 2);
+            require(execReward >= 0 && execReward <= TOKEN_AMOUNT_LIMIT);
+            require(templateHash(byte[](0x6b), mgrTail) == M_OPEN_KCC20_HASH);
+        }
+
+        // Exactly two KASWIN_CID outputs: output 0 continues FACTORY slot, output 1 spawns M_OPEN_*.
+        require(OpAuthOutputCount(0) == 2 && OpAuthOutputIdx(0, 0) == 0 && OpAuthOutputIdx(0, 1) == 1);
+        require(OpCovOutputCount(kaswinCid) == 2 && OpCovOutputIdx(kaswinCid, 0) == 0 && OpCovOutputIdx(kaswinCid, 1) == 1);
+
+        byte[] tail = byte[](0x00);
+        { tail = selfTail(0, ownTailBytes); }
+        byte[] nextFactory = byte[](0x0003) + byte[]((roundId + stride) as byte[8]) + state.slice(10, 12);
+        require(tx.outputs[0].value == FACTORY_DEPOSIT);
+        require(tx.outputs[0].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(nextFactory, tail))));
+
+        // 114B initial M_OPEN state (openedCount=0, cursor=0, totalTickets=0, decision=0, reserved=0, batchCount=0).
+        byte[] initMgr = byte[](0x0103)
+            + byte[](roundId as byte[8])
+            + byte[](assetCid)
+            + byte[](creatorPk)
+            + byte[](price as byte[8])
+            + byte[](execReward as byte[8])
+            + byte[](closeDaa as byte[8])
+            + byte[](0x00000000000000000000000000000000);
+        require(tx.outputs[1].value == MANAGER_DEPOSIT);
+        require(tx.outputs[1].scriptPubKey == byte[](new ScriptPubKeyP2SHFromRedeemScript(scriptFor(initMgr, mgrTail))));
+
+        if (tx.outputs.length == 3) {
+            require(OpOutputCovenantId(2) == zero && tx.outputs[2].value > 0 && tx.outputs[2].value <= VALUE_LIMIT);
+        }
+        { checkFee(FEE_CAP); }
+    }
+}

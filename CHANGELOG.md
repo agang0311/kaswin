@@ -13,6 +13,43 @@ When a release **adds, changes, or drops** any compatible contract profile:
 
 ---
 
+## [v0.1.4.0.38] - 2026-12-02
+
+### Compatible Contract Profiles
+
+| Protocol | Asset | Contract Profile ID | Notes |
+|---|---|---|---|
+| `kaswin-v3` | `KAS` / `TKAS` & KCC-20 | `5f0e4e3e5070602d1166c01c9b0482b78f1f96c2d9ff8be1070b3068630eca1c` | **Added** — Unified 11-template `M_SETTLE` DAG (4-slot `factory` root, 1,024 parallel shards × 1,024 records, immediate collect-reserve incentive pool, 12h winner self-claim window) |
+
+### Contract Profile Changes
+
+- **Added `kaswin-v3` (`5f0e4e3e5070602d1166c01c9b0482b78f1f96c2d9ff8be1070b3068630eca1c`)**: Unified native `KAS`/`TKAS` + arbitrary KCC-20 raffle covenant (11 frozen templates compiled with `silverscript-lang 1.0.1`). Pinned 4-slot Factory `kaswinCid` on Mainnet (`c0cacc182193fc5e307ee9f1c7d38b35724095c8488ef6b3a11067fd4bfd6cbd`) and Testnet 10 (`fadca6dd09a23e5f559e89f754f4bdc702b730967fd868a62690360a362dd832`).
+- **Removed `rolling-v1` (`b56bcd9cb654610b238a32bae25c41128ebd2837cc7a91b3ea835f8a102fc4e5`)**: Dropped legacy `rolling-v1` frontend bundle & plaza compatibility; use Release `v0.1.3.9` or earlier to operate historical `rolling-v1` rounds.
+- **Removed `kusdt-v2` (`39a29f4e215a2d264aa1dad63ec61b41633c7ff3822fe8e8c6d888b32d2e5445`)**: Dropped legacy `kusdt-v2` frontend bundle & plaza compatibility; use Release `v0.1.3.9` or earlier to operate historical `kusdt-v2` rounds.
+
+### Added
+- **Kaswin v3 11-Template `M_SETTLE` Contracts & Runtime (`contracts/kaswin-v3/*`, `scripts/protocols/kaswin-v3/*`, `scripts/protocols/kaswin-v3.mjs`)**:
+  - Unified settlement via `m_settle_kas` (`MAX_BATCH=8`) / `m_settle_kcc20` (`MAX_KCC20_BATCH=3`, aligned with Mainnet 3,885B KCC-20 `MAX_DELEGATES=2`) and compact `264B` `s_frozen` leaves.
+  - Built-in Mainnet `kUSDT` plus arbitrary KCC-20 Covenant ID support with on-chain KCC-23 metadata lookup (`symbol`, `name`, `decimals`) and balance detection.
+  - Zero-trust PR #1164 node-direct discovery (`getUtxosByCovenantIds` & `getTransactionsByAcceptingBlock`) alongside KCI indexer (`protocol=kaswin-v3`) and REST fallback verified via `p2sh(blake2b256(redeemScript)) === utxo.spk`.
+  - Self-contained `unlockDaa` anchoring for the 12-hour exclusive winner self-claim window and per-shard timeout executor incentive.
+  - `kaswin-v3` on-chain draw verification (`scheme: 'kaswin-v3'`, big-endian 7-byte target block hash prefix modulo total tickets) with built-in recomputation and one-click Python 3 verification script.
+- **Offline Browser & Contract Verification Suites**: Added `tests/web/kaswin-v3-browser.test.mjs`, `tests/contracts/kaswin-v3-vm-verify.mjs`, `tests/redteam/kaswin-v3-redteam.mjs`, and `tests/unit/kaswin-v3-*.test.mjs`.
+
+### Changed
+- **Pure `kaswin-v3` Web Bundle (`build/protocol-bundles.mjs`, `build/build.mjs`, `scripts/round/controller.mjs`, `scripts/round/indexer-http.mjs`)**: Bundled `kaswin-v3` exclusively, filtered KCI queries with `protocol=kaswin-v3`, hid legacy incompatible-round sections from Plaza, and switched default production indexers to `https://indexer.kaspay.top/{mainnet,tn10}` with automatic migration from legacy staging caches.
+- **Dynamic 1,024-Entry Pixel Ticket Wall (`web/ui/views.ts`, `web/ui/styles.css`)**: Upgraded shard overview tiles to `32×32` adaptive density (`2×2`→`32×32` by fill count, 8 cols ≤ 8 shards / 16 cols > 8 shards) and changed expanded shard matrices to grow row-by-row (`8` cols for `1–32`, `16` cols for `33–256`, `32` cols compact pixel mode for `257–1,024`) instead of pre-filling blank slots.
+- **Streamlined Plaza, Create & Rules UX (`web/ui/views.ts`, `web/ui/locales/{zh-cn,en}.ts`, `web/ui/styles.css`)**:
+  - Kept the Plaza bottom "Join by round ID / share link" bar always open (single-row on mobile) and removed the redundant Plaza top-right search bar/toggle.
+  - Condensed Create view hints, merged KCC-20 new-shard deposit notes into a single deposit bar, and preserved `<details>` open state across live re-renders (`data-dkey`).
+  - Enforced strict winner vs. non-winner payout action exclusivity across the 12h self-claim window and allowed `BUY` / `OPEN_SHARD` while `M_OPEN` remains live past `closeDaa`.
+  - Removed the warning banner in Rules view, replaced absolute "unmanipulable" wording in Rules intro, and documented the miner block-withholding randomness boundary for very large pools.
+
+### Fixed
+- **v3 Settlement & Edge Cases**: Fixed `kaswin-v3` `records` / `frozenRecords` fallback on empty arrays, `shardSize: 1024` propagation in `ProtocolViewMeta`, KCI `assetCid` / `tokenCovenantId` interoperability, and `REROLL` Chinese label (`超时重掷`).
+
+---
+
 ## [v0.1.3.9] - 2026-11-27
 
 ### Compatible Contract Profiles

@@ -1,60 +1,58 @@
 # 开发说明
 
-当前开发对象是 Kaswin 主实现（含 `rolling-v1` 与 `kusdt-v2` 协议插件），支持 **Kaspa 主网（默认）** 与 **Testnet 10** 切换。
+当前开发与发布对象为 **`kaswin-v3` 统一多资产协议**（原生 `KAS` / `TKAS` + 任意 `KCC-20` 代币），支持 **Kaspa 主网（默认）** 与 **Testnet 10** 切换。
 
 ## 工具链与主构建
 
-Node.js 要求 ≥22，代码使用 ESM；TypeScript 5.8.3 编译核心和页面，esbuild 0.28.2 打包浏览器程序。依赖按 lock 文件安装。正常 HTML 构建使用固定合约产物，无需运行 SilverScript 编译器。
+Node.js 要求 ≥ 22，代码使用 ESM；TypeScript 5.8.3 编译核心和页面，esbuild 0.28.2 打包浏览器程序。正常 HTML 构建直接使用固定合约产物，无需运行 SilverScript 编译器。
 
 | 入口 | 用途 |
 |---|---|
-| `npm run build` | 默认主网主页面构建（页面可切换 TN10） |
-| `npm run build:tn10` | 默认 TN10 主页面构建（`--mode=tn10`） |
-| `npm run build:core` | 由 `build/core.mjs` 编译统一核心 |
-| `npm run check:core` | 独立比较核心源码与生成物，需要明确验证授权 |
-| `build/build.mjs` / `buildKaswin` | 主构建文件与导出函数 |
-| `build/prepare-sources.mjs` | 显式展开合约模板输入 |
-| `build/compile-contracts.mjs` | 显式重新编译固定合约 |
-
-不再使用 `build:rolling`、`build:rolling-core`、`check:rolling-core` 或旧 `build/rolling-tn10.mjs` 作为独立构建流程。
+| `npm run build` | 默认主网单页构建（页面可在设置中切换 TN10） |
+| `npm run build:tn10` | 默认 TN10 单页构建（`--mode=tn10`） |
+| `npm run build:core` | 由 `build/core.mjs` 编译 `scripts/core/src/` |
+| `npm run check:core` | 比较核心源码与生成物一致性 |
+| `build/build.mjs` / `buildKaswin` | 主构建脚本与导出函数（含 `tsc` 类型检查与 `checkGraph` 依赖检查门） |
+| `contracts/kaswin-v3/prepare-sources.mjs` | 显式展开 `kaswin-v3` 合约模板源码 |
+| `contracts/kaswin-v3/compile-contracts.mjs` | 显式重新编译 `kaswin-v3` 11 模板固定合约 |
 
 主构建流程为：
 
-1. 编译 `scripts/core/src/`，将 Rolling 协议与通用 primitives 一并生成到 `scripts/core/lib/`。
-2. 从 `contracts/` 加载固定五模板产物和身份信息，通过 `scripts/contract/` 提供浏览器数据。
-3. 以 `web/app/app.ts` 为入口，合入 `web/ui/` 的模板、样式、视图和词典，并打包 Kaspire WalletConnect 模块。
-4. 输出自包含 `dist/index.html`、`dist/kaspire-wc.js` 与 `dist/build-manifest.json`。
+1. 编译 `scripts/core/src/` 到 `scripts/core/lib/`。
+2. 由 `build/protocol-bundles.mjs` 校验并加载 `contracts/kaswin-v3/artifacts/` 固定 11 模板产物、`network-pins.json` 及共享 `kcc20-suffix.json`，设置主 Profile ID（`5f0e4e3e...30eca1c`）。
+3. 以 `web/app/app.ts` 为入口，合入 `web/ui/` 模板、样式、视图和强类型多语言包，并按需打包 Kaspire WalletConnect 模块（带 SRI 校验）。
+4. 输出自包含 `dist/index.html`、`dist/kaspire-wc.js`、`dist/build-manifest.json` 与 `dist/_headers`。
 
-manifest 描述构建产物及来源，不包含业务测试通过或部署批准。后续构建会覆盖同名输出，应保留与页面配套的 manifest。本轮没有重新生成现有 `dist/`，不能用现有 HTML 代表迁移后的源码。
+manifest 记录版本、模式、兼容 Profile 清单与源码/产物哈希，本身不代表业务验收或部署批准。
 
 ## 修改源码
 
-协议代码改在 `scripts/core/src/`；生成的 `scripts/core/lib/` 不手改。运行时统一使用 `scripts/core.mjs`，避免重新引入两套核心。`tests/contracts/` 保留原 MJS 实现用于差分，不应被应用或浏览器打包引用。
+- **核心基础**：修改 `scripts/core/src/`，不手改生成的 `scripts/core/lib/`；运行时统一经 `scripts/core.mjs` 引入。
+- **Kaswin v3 协议与轮次层**：
+  - 协议实现在 `scripts/protocols/kaswin-v3.mjs` 与 `scripts/protocols/kaswin-v3/{constants,codec,profile,tx,draw,round,discovery,index}.mjs`，经 `scripts/protocols/installed-v3.mjs` 注入协议注册表；
+  - 共享 KCC-20 / KCC-23 编解码在 `scripts/protocols/kcc20-core.mjs`；
+  - 轮次控制、索引客户端、网络管理在 `scripts/round/{controller,controller-core,indexer-http,indexer-client,network}.mjs`；
+  - 意图、冲突分类、本地存储与钱包层在 `scripts/tracking/`、`scripts/store/`、`scripts/wallet/`。
+- **网页层**：
+  - 编排与状态同步在 `web/app/{app,bridge,draw-verify,types,settings,share}.ts`；
+  - 视图、样式、交互与语言包在 `web/ui/{views,styles.css,interaction,draw-readiness,index.template.html}` 与 `web/ui/locales/{schema,zh-cn,en,index}.ts`；
+  - 构建门 `checkGraph` 强制禁止 `web/` 直接引用具体协议实现，保持视图与协议解耦。
+- **合约模板与锚定**：
+  - `contracts/kaswin-v3/templates/*.sil.in` 与 `common.sil.inc` 为源文件；编译产物、哈希与双网 4 槽 Factory 锚定保存在 `contracts/kaswin-v3/artifacts/{template-pins,network-pins}.json`。
+  - 修改模板或 Profile 身份属于破坏性兼容变更，必须更新 `CHANGELOG.md` 的 `Contract Profile Changes` 节（`release.yml` 会在发版时自动校验）。
 
-轮次控制、准备、预算、同步和开奖位于 `scripts/round/`；多合约插件注册表与具体合约适配器位于 `scripts/protocols/`（新增同类轮次/奖池/分片合约只需在 `build/protocol-bundles.mjs` 与 `scripts/protocols/installed.mjs` 注册，`web/` 无需改动，构建门 `checkGraph` 禁止 `web/` 直接引用具体合约实现）；意图与冲突分类在 `scripts/tracking/`；轮次持久化在 `scripts/store/`；钱包接入与签名在 `scripts/wallet/`。索引服务及归档/节点适配在 `scripts/indexer/`，浏览器索引客户端在 `scripts/round/indexer-client.mjs`。
+## 网络与索引配置
 
-网页编排使用 `web/app/`；模板、样式和展示使用 `web/ui/`。多语言通过 `web/ui/locales/` 强类型语言包（`schema.ts` 定义 `Locale` 接口，`zh-cn.ts` / `en.ts` 各自实现并通过 `index.ts` 注册）一键切换，不再使用 `MutationObserver` 事后替换 DOM。页面不再位于 `web/rolling-tn10/`。
+主网与 TN10 默认节点来自 `scripts/chain/mainnet.mjs` 与 `scripts/chain/tn10.mjs`，默认 KCI 索引分别为 `https://indexer.kaspay.top/mainnet` 与 `https://indexer.kaspay.top/tn10`。构建时可通过 CLI 参数（`--mainnet-indexer`、`--tn10-indexer`、`--mainnet-node`、`--tn10-node`）或对应 `KASWIN_*` 环境变量覆盖。
 
-合约模板输入位于 `contracts/templates/*.sil.in`，共用片段为 `common.sil.inc`；展开的五份 `.sil`、固定 `artifacts/*.json`、`pins.json` 与 `toolchain.json` 集中在 `contracts/`。修改模板、产物字节或 Profile 身份需单独处理重新生成与相应验证，不通过普通 HTML 构建隐式重编合约。原 V2.0.2 的 KW21/`ledger-layout.json` 不再是 Rolling 布局来源。
+## 测试与验证分层
 
-## 网络和索引配置
-
-应用支持主网与 TN10 双网切换（主网禁用内存明文私钥）。主网与 TN10 默认节点分别来自 `scripts/chain/mainnet.mjs` 与 `scripts/chain/tn10.mjs`，默认 KCI 索引分别为 `https://indexer.kaspay.top/mainnet` 与 `https://indexer.kaspay.top/tn10`。
-
-只读索引器启动文件为 `scripts/indexer/server.mjs`，模块职责见[索引器说明](../scripts/indexer/README.zh-CN.md)。服务端默认回环监听与网页默认公共索引地址是不同配置；源码迁移不会启动服务、修改 systemd/Caddy 或迁移数据库。当前网页使用本地预算，历史 `tn10-service.mjs`/VM 工具留在测试目录，不是网页运行依赖。
-
-## 测试与交接
-
-| 路径 | 保留内容 |
+| 路径 | 内容 |
 |---|---|
-| `tests/contracts/` | 原 `experiments/rolling/` 的合约测试、VM、实验工具和旧 MJS 差分基线 |
-| `tests/web/` | 原 `tests/rolling-web/` 网页集成与场景驱动 |
-| `tests/unit/` | 原 `web/rolling-tn10/` 单测及索引 sidecar 单测 |
+| `tests/unit/` | 视图、索引客户端、控制器、钱包、存储与 `kaswin-v3` 适配器/引擎/KCC-23 单元测试 |
+| `tests/contracts/` | `kaswin-v3` 真实 VM 边界校验（`kaswin-v3-vm-verify.mjs`）及历史归档基线 |
+| `tests/redteam/` | `kaswin-v3` 红队真实 VM 攻击拦截套件（`kaswin-v3-redteam.mjs`）与历史基线 |
+| `tests/web/` | Mock Chromium 全流程浏览器 E2E（`kaswin-v3-browser.test.mjs`）、外部钱包桥接与场景辅助 |
 | `tests/helpers/fake-node.mjs` | 共享节点替身 |
-| `docs/rolling/` | 原实验说明、验证记录、交接、实链证据与 TSV 账本 |
 
-测试、复测及验收交由 `tester` 在明确授权范围内执行。后续需覆盖统一核心及差分、固定产物加载、浏览器导入与类型、主构建输出、钱包/轮次/存储/索引接线和默认端点兼容性；这些均为待执行事项。TIMEOUT 实链手测仍按用户安排，迁移不扩大网络或钱包授权。
-
-历史通过数字、交易回执和线上哈希保留原日期及产物范围，不附到新源码或新构建上。未来执行记录应标明源码版本、产物哈希、网络、命令范围、实际结果及跳过项。发布与测试分开记录，不能把源码替换写成 `win.kaspay.top` 已切换。
-
-`node_modules/`、生成核心、`dist/`、本地钱包与运行输出不作为源码证据。旧源码归档、迁移映射和被忽略的历史输出路径见[REORGANIZATION.md](REORGANIZATION.md)。
+离线单测、真实 VM、红队拦截、Mock Chromium 浏览器 E2E、TN10 实链与主网实链证据须严格分层记录，不混写成“全验证”。`node_modules/`、`scripts/core/lib/`、`dist/`、本地测试钱包私钥与运行输出均被 `.gitignore` 忽略。

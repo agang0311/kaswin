@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "protocol": "kaswin-v3",
+  "networks": {
+    "tn10": {
+      "kaswinCid": "fadca6dd09a23e5f559e89f754f4bdc702b730967fd868a62690360a362dd832",
+      "factoryGenesisTxid": "4f0990f064e748dbbd673f4ae516f8325100cc48dfe3f2bef90e978e18d0886c",
+      "notes": "TN10 11-template M_SETTLE 4-slot FACTORY deployed (daa 636870459) and verified live on KCI (profileId 5f0e4e3e...) on 2026-11-30"
+    },
+    "mainnet": {
+      "kaswinCid": "c0cacc182193fc5e307ee9f1c7d38b35724095c8488ef6b3a11067fd4bfd6cbd",
+      "factoryGenesisTxid": "a9836283e1b0c21e62ad9c8b76e555e26dc31cbd1dfc675fc5417544ca08b699",
+      "notes": "Mainnet 11-template M_SETTLE 4-slot FACTORY deployed (daa 607633887, acceptingBlock c26e4cba...fae0e) and verified live 4/4 slots (profileId 5f0e4e3e...) on 2026-12-02"
+    }
+  },
+  "knownAssets": {
+    "50b3477e7368d0c5bfbd64483b4607350ec411377972f33e40b2d4b6d1513fd3": {
+      "symbol": "kUSDT",
+      "decimals": 6,
+      "network": "mainnet"
+    }
+  }
+}

@@ -1,0 +1,22 @@
+pragma silverscript ^0.1.0;
+// Kaswin v3 — S_FROZEN (Level 0 leaf: compact 120B when shardTickets >= 3; 152B/188B when shardTickets <= 2).
+// Co-executed with M_SETTLE_KAS / M_SETTLE_KCC20 in SETTLE_BATCH; destroyed immediately on settlement.
+contract KaswinV3ShardFrozen(byte[] initialState) {
+    byte[] state = initialState;
+    byte[32] constant ZERO = byte[32](0x0000000000000000000000000000000000000000000000000000000000000000);
+    int constant MAX_BATCH = {{MAX_BATCH}};
+
+    entry spend() {
+        int own = this.activeInputIndex;
+        require(tx.version == 1 && own >= 1 && own <= MAX_BATCH);
+        require(length(state) >= 120 && state.slice(0, 2) == byte[](0x1203));
+
+        byte[32] zero = ZERO;
+        byte[32] managerCid = byte[32](state.slice(2, 34));
+        byte[32] selfCid = OpInputCovenantId(own);
+        require(managerCid != zero && selfCid != zero && selfCid != managerCid);
+        require(OpInputCovenantId(0) == managerCid);
+        require(OpCovInputCount(selfCid) == 1 && OpCovInputIdx(selfCid, 0) == own);
+        require(OpAuthOutputCount(own) == 0 && OpCovOutputCount(selfCid) == 0);
+    }
+}

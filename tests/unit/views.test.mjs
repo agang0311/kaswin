@@ -13,6 +13,8 @@ import {parseNodeList} from '../../web/app/settings.ts';
 import {LOCALES,ZH_CN,EN,resolveLocale,nextLocale} from '../../web/ui/locales/index.ts';
 import {defaultSequentialCreateSpec} from '../../scripts/protocols/registry.mjs';
 import {kusdtV2InteractiveModel} from '../../scripts/protocols/kusdt-v2.mjs';
+import {kaswinV3InteractiveModel} from '../../scripts/protocols/kaswin-v3/round.mjs';
+import {ROLE as V3_ROLE, SELF_CLAIM_WINDOW_DAA as V3_SELF_CLAIM_WINDOW_DAA} from '../../scripts/protocols/kaswin-v3/constants.mjs';
 import {pickRandomBuyShard,isShardUtxoConflict,shouldWarnShardCongestion} from '../../web/app/buy-shard.ts';
 import {recomputeDrawProof,buildPythonVerifyScript} from '../../web/app/draw-verify.ts';
 import {formatTkasFixed} from '../../web/ui/format.mjs';
@@ -44,7 +46,7 @@ test('explore: empty state, unified V2.0.2 plaza cards (local + indexed), filter
   const r=roundFixture();
   out=exploreView(ctx({items:[item(r,facts(),actions())]})).s;
   assert.ok(out.includes(`data-open="${r.cid}"`));assert.match(out,/售票中/);assert.match(out,/已售 5 \/ 100 张/);
-  assert.match(out,/data-filter="live"/);assert.match(out,/data-act="toggleSearch"/);assert.doesNotMatch(out,/我的轮次|索引发现（链上共|plaza-head/);
+  assert.match(out,/data-filter="live"/);assert.doesNotMatch(out,/data-act="toggleSearch"|id="q"|我的轮次|索引发现（链上共|plaza-head/);
   // Unified plaza merges local rounds (data-open, deduplicated) and unjoined indexed rounds (data-indexed) as cards
   const dOut=exploreView(ctx({conn:{indexer:true},indexerMore:true,items:[item(r,facts(),actions())],discovered:[
     {cid:r.cid,terminal:'PAID',bought:4355,buys:4353,updatedAt:500},
@@ -99,8 +101,7 @@ test('explore: empty state, unified V2.0.2 plaza cards (local + indexed), filter
   ]})).s;
   assert.match(savedOut,/★ 关注/);
   assert.ok(savedOut.includes(`data-open="${r.cid}"`));
-  assert.match(savedOut,/旧版历史轮次 \(2\)/);
-  assert.ok(savedOut.includes(`data-indexed="${legacyDisc.cid}"`));
+  assert.doesNotMatch(savedOut,/旧版历史轮次/);
   const kusdtAllOut=exploreView(ctx({S:{...BASE_S,filter:'all'},supportedProfiles:new Set([hex('1')]),items:[item(kusdtLocal,facts({ticketPrice:1_000_000n,tickets:2}),actions(),{asset:kusdtTokAsset,protocolMeta:parallelMeta})]})).s;
   assert.match(kusdtAllOut,/kUSDT/);
   assert.match(kusdtAllOut,/每张 1 kUSDT/);
@@ -226,7 +227,7 @@ test('mine / rules / dialogs render, never claim full validation, and show no ke
     {protocolId:'rolling-v1',name:'Rolling v1',asset:'KAS',profileId:hex('a'),tokenCovenantId:null},
     {protocolId:'kusdt-v2',name:'kUSDT v2',asset:'kUSDT',profileId:hex('b'),tokenCovenantId:hex('c')},
   ];
-  const rules=rulesView(ctx({compatibleProfiles:compatProfiles})).s;assert.match(rules,/未经第三方安全审计/);assert.match(rules,/256 个封存分片/);assert.match(rules,/安全与使用须知/);assert.doesNotMatch(rules,/515 张票|超过 2 个封存分片/);assert.doesNotMatch(rules,/已全部验证|已通过全部验证|fully validated/i);
+  const rules=rulesView(ctx({compatibleProfiles:compatProfiles})).s;assert.doesNotMatch(rules,/未经第三方安全审计|third-party commercial audit/i);assert.match(rules,/1,024 并行分片/);assert.match(rules,/安全与使用须知/);assert.doesNotMatch(rules,/515 张票|超过 2 个封存分片/);assert.doesNotMatch(rules,/已全部验证|已通过全部验证|fully validated/i);
   assert.match(rules,/本版本兼容的合约 Profile/);assert.ok(rules.includes(hex('a')));assert.ok(rules.includes(hex('b')));
   assert.doesNotMatch(rules,/id="budgetPc"|<svg class="chart"/); // SVG budget slider removed from simplified how-it-works modal
   const rulesTab=roundView(ctx({S:{...BASE_S,view:'round',cid:r.cid,detailTab:'rules'},compatibleProfiles:compatProfiles,detail:{...item({...r,profileId:hex('a')},facts(),actions()),preview:false,mine:null,isWinner:false,shards:null}})).s;
@@ -252,6 +253,27 @@ test('mine / rules / dialogs render, never claim full validation, and show no ke
   const exploreMissing=exploreView(ctx({net:MAINNET,compatibleProfiles:compatProfiles,conn:{node:true,indexer:true,indexerStale:false,indexerProfiles:[{protocolId:'rolling-v1',profileId:hex('a')}]}})).s;
   assert.match(exploreMissing,/当前索引尚未收录 kUSDT/);
   assert.ok(!settingsBody(ctx()).s.includes('sSvc'));
+});
+
+test('settings: node covenant index capability and unconfigured indexer hints in both languages',()=>{
+  const cases=[
+    {lang:'zh-CN',connected:'已连接',rows:[
+      [true,'支持无 Indexer 运行','未配置 · 当前节点支持无 Indexer 纯节点直连'],
+      [false,'不支持无 Indexer 运行（需配 Indexer）','未配置 · 当前节点不支持无 Indexer 运行，请填写 Indexer 或换用支持 --covenant-index 的节点'],
+      [null,'正在检测无 Indexer 能力…','未配置'],
+    ]},
+    {lang:'en',connected:'Connected',rows:[
+      [true,'Indexer-free supported','Not configured · current node supports indexer-free direct mode'],
+      [false,'Indexer-free NOT supported (indexer required)','Not configured · current node lacks --covenant-index; configure an indexer or switch to a --covenant-index node'],
+      [null,'Checking indexer-free support…','Not configured'],
+    ]},
+  ];
+  for(const {lang,connected,rows} of cases)for(const [nodeCovenantIndex,nodeHint,indexerHint] of rows){
+    const out=settingsBody(ctx({lang,conn:{node:true,nodeUrl:'wss://n.test',nodeCovenantIndex,indexer:null}})).s;
+    assert.ok(out.includes(`<small id="sNodeHint">${connected} · wss://n.test · ${nodeHint}</small>`),`${lang}: ${nodeCovenantIndex} node`);
+    const warning=nodeCovenantIndex===false?'warn-text':'';
+    assert.ok(out.includes(`<small id="sIndexerHint" class="${warning}">${indexerHint}</small>`),`${lang}: ${nodeCovenantIndex} indexer`);
+  }
 });
 
 test('foreground work visibly disables transaction buttons; background verification keeps round actions enabled',()=>{
@@ -324,12 +346,12 @@ test('rejected notice names the cause from the node message: wallet funds held b
   assert.match(errText('WALLET_FUNDS_PENDING'),/占用/);
 });
 
-test('round view: "创建交易" is the GENESIS receipt, not the output GENESIS spent (that one is the 创世输出 in the technical details)',()=>{
+test('round view: 创建交易 identifies the GENESIS receipt and omits the spent origin from technical details',()=>{
   const G=hex('e'),O=hex('c'),mk=receipts=>{const r=roundFixture({receipts,origin:{transactionId:O,index:3}});return roundView(ctx({S:{...BASE_S,detailTab:'info'},detail:{...item(r,facts(),actions()),mine:null,isWinner:false}})).s;};
   const row=s=>(/<dt>创建交易<\/dt><dd>([\s\S]*?)<\/dd>/.exec(s)??[])[1]??'';
   let s=mk([{action:'GENESIS',txid:G,feeSompi:'1000000',finalized:true},{action:'BUY',txid:hex('d'),feeSompi:'1000000',finalized:true}]);
   assert.ok(row(s).includes(G.slice(0,10))&&row(s).includes(G));assert.ok(!row(s).includes(O)); // the row points at the GENESIS transaction
-  assert.match(s,/创世输出/);assert.ok(s.includes(`${O.slice(0,10)}`)&&/:3</.test(s)); // the origin outpoint is still shown, labelled as what it is
+  assert.doesNotMatch(s,/<dt>创世输出<\/dt>/);
   s=mk([]);assert.ok(!row(s).includes(O));assert.match(row(s),/—/); // no GENESIS receipt: nothing is claimed
 });
 
@@ -411,6 +433,39 @@ test('round view: defaults to round info (rules) and renders 16x16 pixel shard w
   assert.ok(out.includes(`data-copy="${buyTx1}"`));
   const winDetail=out.slice(out.indexOf('<div class="shard-detail">'));
   assert.match(winDetail,/<div class="legend"><span><i style="--c:var\(--gold\)"><\/i>中奖票 #2（第 2 笔）<\/span><\/div>/);
+});
+
+test('round view: expanded shard matrix boundaries, modes and capacity',()=>{
+  const r=roundFixture();
+  const protocolMeta={...parallelMeta,protocolId:'kaswin-v3',maxShards:1024,shardSize:1024};
+  const cases=[
+    {count:1,cols:8,blanks:7},{count:32,cols:8,blanks:0},
+    {count:33,cols:16,blanks:15},{count:256,cols:16,blanks:0},
+    {count:257,cols:32,blanks:31},{count:1024,cols:32,blanks:0},
+  ];
+  for(const {count,cols,blanks} of cases){
+    const records=Array.from({length:count},(_,i)=>({index:i,startTicket:i+1,endTicket:i+1,count:1,key:hex('2'),mine:false,refunded:false}));
+    const shard={index:0,kind:'frozen',status:'frozen',startTicket:1,endTicket:count,tickets:count,recordCount:count,hash:hex('f'),refundedRecords:0,mineCount:0,records};
+    const detail={...item(r,facts({tickets:count,shards:1,localRecords:0}),actions()),mine:null,isWinner:false,shards:[shard],protocolMeta};
+    for(const pixelMode of [false,true]){
+      const out=roundView(ctx({S:{...BASE_S,view:'round',cid:r.cid,detailTab:'map',shard:0,purchase:null,pixelMode},detail})).s;
+      const matrix=out.match(/<div class="(matrix(?: pixel)?)" style="--mcols:(\d+)" role="region"[^>]*>([\s\S]*?)<\/div>/);
+      assert.ok(matrix,`${count} records, pixelMode=${pixelMode}: matrix`);
+      assert.equal(Number(matrix[2]),cols,`${count}: columns`);
+      assert.equal(matrix[1],pixelMode||count>256?'matrix pixel':'matrix',`${count}: effective mode`);
+      const indices=[...matrix[3].matchAll(/data-purchase="(\d+)"/g)].map(m=>Number(m[1]));
+      assert.deepEqual(indices,records.map(rec=>rec.index),`${count}: every purchase in order`);
+      assert.equal((matrix[3].match(/<span class="cell blank" aria-hidden="true"><\/span>/g)??[]).length,blanks,`${count}: final row padding`);
+      if(count<=256){
+        assert.ok(out.includes(`data-pixelmode="0" aria-pressed="${pixelMode?'':'true'}"`),`${count}: numbered toggle`);
+        assert.ok(out.includes(`data-pixelmode="1" aria-pressed="${pixelMode?'true':''}"`),`${count}: pixel toggle`);
+      }else assert.doesNotMatch(out,/data-pixelmode=/,`${count}: forced compact mode`);
+    }
+  }
+  const zh=rulesView(ctx({L:ZH_CN,lang:'zh-CN'})).s;
+  const en=rulesView(ctx({L:EN,lang:'en'})).s;
+  assert.ok(zh.includes('单轮支持最多 1,024 个并行分片 × 每片 1,024 笔购买'));
+  assert.ok(en.includes('up to 1,024 parallel shards × 1,024 entries each'));
 });
 
 test('round view: folds confirmed refund receipts into purchaseTip / shard panel and omits them from txTable',()=>{
@@ -642,19 +697,19 @@ test('kusdt-v2 BUY renders collapsed advanced channel selector, compact hero-kpi
   // 0 open shards -> compact hero-kpis + refundable deposit button & collapsed advanced options
   const {html:html0}=renderWith([],0);
   assert.match(html0,/class="hero-kpis"/);
-  assert.match(html0,/<details class="adv-details buy-adv">/);
+  assert.match(html0,/<details class="adv-details buy-adv" data-dkey="buy-adv">/);
   assert.match(html0,/id="buyShardSelect"/);
   assert.match(html0,/立即购买（含 4 KAS 可退押金）/);
 
   // 7 active open shards -> default auto mode is deposit-free, advanced options collapsed with new-shard choice available
   const sevenActive=Array.from({length:7},(_,i)=>mkOpenShard(i+1,5));
   const {html:html7,selector:sel7}=renderWith(sevenActive,7,'auto');
-  assert.match(html7,/<details class="adv-details buy-adv">/);
+  assert.match(html7,/<details class="adv-details buy-adv" data-dkey="buy-adv">/);
   assert.match(html7,/>立即购买<\/button>/);
   assert.match(html7,/<option value="new"/);
   // Explicitly selecting new shard in advanced options opens details & updates CTA to show refundable deposit
   const {html:html7New}=renderWith(sevenActive,7,'new');
-  assert.match(html7New,/<details class="adv-details buy-adv" open>/);
+  assert.match(html7New,/<details class="adv-details buy-adv" data-dkey="buy-adv" open>/);
   assert.match(html7New,/立即购买（含 4 KAS 可退押金）/);
 
   // 8 active open shards -> hides value="new" option in advanced selector
@@ -733,6 +788,31 @@ test('confirmBody for kusdt-v2 breaks down kUSDT flow, net KAS change (excluding
   assert.ok(!openUserPart.includes('轮次状态（原押金滚存）'));
   assert.match(openRolloverPart,/轮次状态（原押金滚存）/);
   assert.match(openRolloverPart,/创建者押金，非你支出/);
+
+  // Collection reserve adds 0.25 KAS to the shard and reduces wallet change by the same amount.
+  const reservePrepared={...openPrepared,review:{...openPrepared.review,
+    assetDeltas:[...openPrepared.review.assetDeltas,{asset:kasAsset,amount:-25_000_000n,role:'COLLECT_RESERVE'}],
+    outputs:openPrepared.review.outputs.map(o=>o.role==='SHARD_DEPOSIT'?{...o,value:o.value+25_000_000n}:
+      o.role==='CHANGE'?{...o,value:o.value-25_000_000n}:o),
+  }};
+  for(const [lang,netLabel,reserveLabel,hint,feeLabel] of [
+    ['zh-CN','你的 KAS 净变动','其中 · 归集预留费','去向：存入分片封盘激励池，补贴汇总封盘网络费（不可退）','其中 · 网络费'],
+    ['en','Your net KAS change','Incl. collection reserve','Destination: shard collection incentive pool to cover close gas (non-refundable)','Incl. network fee'],
+  ]){
+    const render=prepared=>confirmBody({...ctx({net:MAINNET,wallet,lang}),prepared,planText:'OPEN_SHARD'}).s;
+    const rows=render(reservePrepared).split('<div class="sum');
+    const row=label=>rows.find(s=>s.includes(label))??'';
+    assert.match(row(netLabel),/>-4\.291 KAS<\/span>/);
+    assert.ok(row(reserveLabel).includes(hint));
+    assert.match(row(reserveLabel),/>-0\.25 KAS<\/span>/);
+    assert.match(row(feeLabel),/>-0\.041 KAS<\/span>/);
+    for(const delta of [null,{asset:kasAsset,amount:0n,role:'COLLECT_RESERVE'},
+      {asset:kasAsset,amount:25_000_000n,role:'COLLECT_RESERVE'},
+      {asset:kusdtAsset,amount:-25_000_000n,role:'COLLECT_RESERVE'}]){
+      const prepared={...openPrepared,review:{...openPrepared.review,assetDeltas:[...openPrepared.review.assetDeltas,...(delta?[delta]:[])]}};
+      assert.ok(!render(prepared).includes(reserveLabel));
+    }
+  }
 
   // 2) BUY (existing shard): -1 kUSDT into existing vault, -0.031 KAS net (no deposit), VAULT_DEPOSIT in user section & SHARD_DEPOSIT in rollover
   const buyPrepared={
@@ -884,7 +964,76 @@ test('kusdt-v2 payout actions hide PAYOUT_SELF for non-winners and show it for t
   const winHtml=roundView(ctx({net:MAINNET,wallet,S:{...BASE_S,view:'round',cid:rPay.cid},detail:{...item(rPay,facts({module:'win',ticketPrice:1_000_000n,tickets:3,shards:1,winnerKey:hex('1')}),actions()),mine:null,isWinner:true,shards:[],asset:kusdtAsset,protocolMeta:parallelMeta,interactive:kusdtV2InteractiveModel(rPay,{isWinner:true})}})).s;
   assert.ok(winHtml.includes('data-proto-act="PAYOUT_SELF"'));
   assert.ok(winHtml.includes('领取全额奖金'));
-  assert.ok(winHtml.includes('data-proto-act="PAYOUT_EXECUTOR"'));
+  assert.ok(!winHtml.includes('data-proto-act="PAYOUT_EXECUTOR"'));
+});
+
+test('kaswin-v3 payout actions: winner sees only PAYOUT_SELF with shard amount; non-winner sees wait notice during 12h window and only PAYOUT_EXECUTOR after',()=>{
+  const wallet={kind:'extension',address:'kaspa:qa',key:hex('1'),spk:{script:'20'+'ab'.repeat(32)+'ac'}};
+  const kasAsset={kind:'KAS',symbol:'KAS',decimals:8,tokenCovenantId:null};
+  const v3Meta={protocolId:'kaswin-v3',profileId:hex('c'),displayName:'KAS (Kaswin v3)',shardModel:'parallel',maxShards:64,supportsBatchSettlement:true,supportsIntentResend:false,freeActions:['DRAW','TIMEOUT'],actionStyle:'parallel_dispatch'};
+  const mgrUtxoDaa=1000n;
+  const rV3Pay=roundFixture({
+    manager:{value:400_000_000n,outpoint:{transactionId:hex('b'),index:0},utxoDaa:mgrUtxoDaa},
+    v3:{
+      role:V3_ROLE.M_SETTLE,assetCid:'00'.repeat(32),price:100_000_000n,execReward:100_000_000n,
+      decision:1,openedCount:1,cursor:0,remainingCount:1,totalTickets:3,winnerPk:hex('2'),unlockDaa:0n,nodeVerified:true,
+      shardCids:[hex('3')],
+      shards:[{shardCid:hex('3'),role:V3_ROLE.S_FROZEN,terminal:false,tickets:3,shardTickets:3,utxoDaa:900n}],
+    },
+  });
+  const renderV3=(isWinner,currentDaa)=>roundView(ctx({
+    net:MAINNET,wallet,daa:currentDaa,conn:{node:true},
+    S:{...BASE_S,view:'round',cid:rV3Pay.cid},
+    detail:{
+      ...item(rV3Pay,facts({module:'win',ticketPrice:100_000_000n,tickets:3,shards:1,winnerKey:isWinner?hex('1'):hex('2')}),actions()),
+      mine:null,isWinner,shards:[],asset:kasAsset,protocolMeta:v3Meta,
+      interactive:kaswinV3InteractiveModel(rV3Pay,{isWinner,currentDaa,net:MAINNET}),
+    },
+  })).s;
+
+  // Winner: only PAYOUT_SELF (with shard amount 3 KAS), never PAYOUT_EXECUTOR
+  const winHtml=renderV3(true,mgrUtxoDaa+100n);
+  assert.ok(winHtml.includes('data-proto-act="PAYOUT_SELF"'));
+  assert.ok(winHtml.includes('3 KAS'));
+  assert.ok(!winHtml.includes('data-proto-act="PAYOUT_EXECUTOR"'));
+
+  // Non-winner within 12h self-claim window (currentDaa < mgrUtxoDaa + 432000n): neither button, shows self-claim wait notice
+  const waitHtml=renderV3(false,mgrUtxoDaa+100n);
+  assert.ok(!waitHtml.includes('data-proto-act="PAYOUT_SELF"'));
+  assert.ok(!waitHtml.includes('data-proto-act="PAYOUT_EXECUTOR"'));
+  assert.ok(waitHtml.includes('当前处于中奖者 12 小时专属自领期'));
+
+  // Non-winner after 12h self-claim window (currentDaa >= mgrUtxoDaa + 432000n): only PAYOUT_EXECUTOR, never PAYOUT_SELF
+  const execHtml=renderV3(false,mgrUtxoDaa+V3_SELF_CLAIM_WINDOW_DAA);
+  assert.ok(execHtml.includes('data-proto-act="PAYOUT_EXECUTOR"'));
+  assert.ok(!execHtml.includes('data-proto-act="PAYOUT_SELF"'));
+});
+
+test('kaswin-v3 close flow renders empty, start and collection states in both locales',()=>{
+  const v3Meta={...parallelMeta,protocolId:'kaswin-v3',freeActions:[]};
+  const cases=[
+    {role:V3_ROLE.M_OPEN,opened:0,cursor:0,batches:0,tickets:0,
+      zh:{title:'结束空轮',button:'结束空轮',desc:'本轮无人购票：直接结束轮次并退回创建者 4 KAS 押金。',badge:'售票中',hint:'已满足封盘条件'},
+      en:{title:'Close empty round',button:'Close empty round',desc:'No tickets sold: close immediately and return the creator&#39;s 4 KAS deposit.',badge:'Open',hint:'Ready to close'}},
+    {role:V3_ROLE.M_OPEN,opened:10,cursor:0,batches:0,tickets:10,
+      zh:{title:'结束售票（第 1/3 步：锁定分片）',button:'锁定分片（1/3）',desc:'第 1 步先锁死本轮已开的 10 个分片',badge:'售票中',hint:'已满足封盘条件'},
+      en:{title:'End sales (Step 1/3: lock shards)',button:'Lock shards (1/3)',desc:'Step 1 locks the 10 open shards',badge:'Open',hint:'Ready to close'}},
+    {role:V3_ROLE.M_COLLECT,opened:10,cursor:8,batches:1,tickets:10,
+      zh:{title:'汇总封盘（第 3/3 步：冻结分片）',button:'汇总封盘（3/3）',desc:'进度 8/10 片）；本批冻结 2 个分片',badge:'封盘汇总',hint:'已锁定分片，待汇总封盘（已汇总 8/10 片）'},
+      en:{title:'Finalize pool (Step 3/3: freeze shards)',button:'Finalize pool (3/3)',desc:'8/10 finalized); this step freezes 2 shards',badge:'Closing',hint:'Shards locked — finalizing pool (8/10 collected)'}},
+  ];
+  for(const c of cases){
+    const r=roundFixture({v3:{role:c.role,assetCid:'00'.repeat(32),price,openedCount:c.opened,cursor:c.cursor,batchCount:c.batches,shards:[]}});
+    const detail={...item(r,facts({tickets:c.tickets,shards:c.opened}),actions({CLOSE:{ok:true}})),mine:null,isWinner:false,shards:[],protocolMeta:v3Meta,interactive:kaswinV3InteractiveModel(r,{net:MAINNET})};
+    for(const [locale,expected] of [[{L:ZH_CN,lang:'zh-CN'},c.zh],[{L:EN,lang:'en'},c.en]]){
+      const out=roundView(ctx({...locale,net:MAINNET,detail})).s;
+      assert.ok(out.includes(`<h4>${expected.title}</h4>`));
+      assert.ok(out.includes(expected.desc));
+      assert.ok(out.includes(`data-act="CLOSE">${expected.button}</button>`));
+      assert.ok(out.includes(`<span class="badge t-mint">${expected.badge}</span>`));
+      assert.ok(out.includes(`<span>${expected.hint}</span>`));
+    }
+  }
 });
 
 test('Locale abstraction: ZH_CN and EN are structurally isomorphic and every EN view renders zero leftover Chinese',()=>{
@@ -998,7 +1147,7 @@ test('ProtocolPlugin UI decoupling: plugging a 3rd covenant (kUSDC v3 fixed-deno
   assert.match(createHtml,/kUSDC/);
   assert.match(createHtml,/不限总票数 · 满 10 张开奖/);
   assert.ok(!createHtml.includes('65,536'));
-  assert.match(createHtml,/需冻结 6 KAS 创建押金（结算后退回创建者）/);
+  assert.match(createHtml,/创建押金 6 KAS（结算退还）/);
   assert.equal(parseCreate({...BASE_S.form,protocol:'kusdc-v3',price:'4'},MAINNET,ZH_CN,kusdcSpec).ok,false);
   assert.equal(parseCreate({...BASE_S.form,protocol:'kusdc-v3',price:'5'},MAINNET,ZH_CN,kusdcSpec).ok,true);
 
@@ -1008,7 +1157,8 @@ test('ProtocolPlugin UI decoupling: plugging a 3rd covenant (kUSDC v3 fixed-deno
   const expHtml=exploreView(ctx({net:MAINNET,compatibleProfiles:compat,supportedProfiles:new Set([hex('a'),hex('8')]),items:[it3]})).s;
   assert.match(expHtml,/60<small>kUSDC<\/small>/);
   const rndHtml=roundView(ctx({net:MAINNET,compatibleProfiles:compat,S:{...BASE_S,view:'round',cid:r3.cid,detailTab:'rules'},detail:{...it3,mine:null,isWinner:false,shards:[]}})).s;
-  assert.match(rndHtml,/kUSDC v3 \(KCC-20\)/);
+  assert.match(rndHtml,/<dt>合约 Profile<\/dt>/);
+  assert.ok(rndHtml.includes(`data-copy="${hex('8')}"`));
   assert.match(rndHtml,/2 \/ 64/);
   const rulesHtml=rulesView(ctx({net:MAINNET,compatibleProfiles:compat})).s;
   assert.match(rulesHtml,/kUSDC v3 \(KCC-20\)/);
@@ -1060,5 +1210,113 @@ test('draw verification: independently recomputes BLAKE2b-256 winning ticket, bu
   assert.match(enOut,/Local BLAKE2b-256 recomputation passed/);
   assert.match(enOut,/Copy Python 3 verification script/);
   assert.doesNotMatch(enOut,/[\u4e00-\u9fff]/);
+});
+
+test('kaswin-v3 draw verification independently checks the big-endian block prefix and renders both locales',()=>{
+  const targetBlockHash='0123456789abcdef'.repeat(4);
+  const sample=BigInt('0x'+targetBlockHash.slice(0,14));
+  const proof={scheme:'kaswin-v3',cid:hex('a'),sealedTxid:hex('b'),sealedIndex:0,sealedDaa:'1000',boundaryDaa:'1100',targetBlockHash,targetBlockDaa:'1101',parentBlockDaa:'1099',sequenceCommitment:hex('d'),sample:sample.toString(),sampleHex14:targetBlockHash.slice(0,14),totalTickets:17,winningTicket:Number(sample%17n)+1};
+  for(const value of [proof.sample,sample]) {
+    const checked=recomputeDrawProof({...proof,sample:value});
+    assert.equal(checked.ok,true);
+    assert.equal(checked.winningTicket,Number(sample%17n)+1);
+  }
+  assert.equal(recomputeDrawProof({...proof,targetBlockHash:'ff'+targetBlockHash.slice(2)}).ok,false);
+  assert.equal(recomputeDrawProof({...proof,winningTicket:proof.winningTicket%17+1}).ok,false);
+  const py=buildPythonVerifyScript(proof);
+  assert.match(py,/int\(target_block_hash\[:14\], 16\)/);
+  assert.doesNotMatch(py,/^\s*(?:import|from) /m);
+  const r=roundFixture({terminal:'PAID',manager:null,bought:17,draw:{txid:hex('e'),shard:0,record:1,ticket:proof.winningTicket-1,proof}});
+  const detail={...item(r,facts({module:null,tickets:17,shards:1,winnerKey:hex('1')}),actions()),mine:null,isWinner:false,shards:[]};
+  for(const locale of [{L:ZH_CN,lang:'zh-CN'},{L:EN,lang:'en'}]) {
+    const out=roundView(ctx({...locale,S:{...BASE_S,view:'round',cid:r.cid},detail})).s;
+    assert.match(out,/class="notice ok"/);
+    assert.ok(out.includes(`0x${targetBlockHash.slice(0,14)}`));
+    assert.ok(!out.includes(`<dt>${locale.L.round.drawVerifySeed}</dt>`));
+    assert.ok(!out.includes(`<dt>${locale.L.round.drawVerifyDigest}</dt>`));
+    if(locale.lang==='en')assert.doesNotMatch(out,/[\u4e00-\u9fff]/);
+  }
+});
+
+test('kaswin-v3 declarative createView & parseCreate: hides registry, renders Factory auto-list + execReward, parses 365d & execReward, keeps v1/v2 registry regression',()=>{
+  const kasAsset={kind:'KAS',symbol:'KAS',decimals:8,tokenCovenantId:null};
+  const v3Spec={
+    protocolId:'kaswin-v3',profileId:hex('c'),name:'Kaswin v3',displayName:'KAS (Kaswin v3)',
+    layout:'parallel_fixed_shards',supportedOnNet:true,asset:kasAsset,
+    priceMin:100_000_000n,priceMax:2_000_000_000n,fixedTicketCap:64*12,
+    minTicketCap:3,maxTicketCap:64*12,fixedMinTickets:3,minTicketsFloor:3,
+    shardSize:12,maxShards:64,creatorDepositSompi:200_000_000n,
+    minCloseMinutes:1,maxCloseMinutes:525_600,
+    supportsRegistry:false,supportsExecReward:true,defaultExecReward:100_000_000n,maxExecReward:2_000_000_000n,
+  };
+  const v1Spec=defaultSequentialCreateSpec(TN10,{protocolId:'rolling-v1',profileId:hex('a'),name:'Rolling v1'});
+  const v2Spec={
+    protocolId:'kusdt-v2',profileId:hex('b'),name:'kUSDT v2',displayName:'kUSDT (kUSDT v2)',
+    layout:'parallel_fixed_shards',supportedOnNet:true,asset:{kind:'KCC20',symbol:'kUSDT',decimals:6,tokenCovenantId:hex('4')},
+    priceMin:1_000_000n,priceMax:1_000_000_000n,fixedTicketCap:64*12,
+    minTicketCap:3,maxTicketCap:64*12,fixedMinTickets:3,minTicketsFloor:3,
+    shardSize:12,maxShards:64,creatorDepositSompi:400_000_000n,
+    minCloseMinutes:1,maxCloseMinutes:43_200,
+    supportsRegistry:true,supportsExecReward:false,
+  };
+  const specs=[v1Spec,v2Spec,v3Spec];
+  const baseV3={...BASE_S.form,protocol:'kaswin-v3',price:'1',dur:'60',execReward:''};
+
+  // 1) createView in ZH_CN and EN
+  const zhOut=createView(ctx({net:TN10,createSpecs:specs,S:{...BASE_S,form:baseV3}})).s;
+  assert.doesNotMatch(zhOut,/id="cReg"|id="cRegAddr"|id="cRegBox"|登记合约地址/);
+  assert.match(zhOut,/id="cExecReward"/);
+  assert.match(zhOut,/不限票数（最多 64 分片）· 满 3 张开奖 · 自动上广场/);
+
+  const enOut=createView(ctx({net:MAINNET,L:EN,lang:'en',createSpecs:specs,S:{...BASE_S,form:baseV3}})).s;
+  assert.doesNotMatch(enOut,/id="cReg"|id="cRegAddr"|id="cRegBox"|Registry address|List in public/);
+  assert.match(enOut,/id="cExecReward"/);
+  assert.match(enOut,/Unlimited tickets \(up to 64 shards\) · min 3 to draw · auto-listed/);
+  assert.doesNotMatch(enOut,/[\u4e00-\u9fff]/);
+
+  // 2) parseCreate with kaswin-v3 spec: dirty registryAddr ignored, 365d accepted, execReward edge cases
+  const dirtyReg=parseCreate({...baseV3,registry:true,registryAddr:'not-a-valid-kaspa-address'},TN10,ZH_CN,v3Spec);
+  assert.equal(dirtyReg.ok,true);
+  assert.equal(dirtyReg.registry,false);
+  assert.equal(dirtyReg.registryAddr,'');
+  assert.equal(dirtyReg.isCustomRegistry,false);
+
+  const dur365=parseCreate({...baseV3,dur:'custom',custom:'365',customUnit:'d'},TN10,ZH_CN,v3Spec);
+  assert.equal(dur365.ok,true);
+  assert.equal(dur365.mins,525_600);
+  const dur366=parseCreate({...baseV3,dur:'custom',custom:'366',customUnit:'d'},TN10,ZH_CN,v3Spec);
+  assert.equal(dur366.ok,false);
+
+  const rewDef=parseCreate({...baseV3,execReward:''},TN10,ZH_CN,v3Spec);
+  assert.equal(rewDef.ok,true);
+  assert.equal(rewDef.execReward,100_000_000n);
+  assert.equal(rewDef.execRewardError,false);
+
+  const rewZero=parseCreate({...baseV3,execReward:'0'},TN10,ZH_CN,v3Spec);
+  assert.equal(rewZero.ok,true);
+  assert.equal(rewZero.execReward,0n);
+  assert.equal(rewZero.execRewardError,false);
+
+  const rewDec=parseCreate({...baseV3,execReward:'1.25'},TN10,ZH_CN,v3Spec);
+  assert.equal(rewDec.ok,true);
+  assert.equal(rewDec.execReward,125_000_000n);
+  assert.equal(rewDec.execRewardError,false);
+
+  const rewNeg=parseCreate({...baseV3,execReward:'-1'},TN10,ZH_CN,v3Spec);
+  assert.equal(rewNeg.ok,false);
+  assert.equal(rewNeg.execReward,null);
+  assert.equal(rewNeg.execRewardError,true);
+
+  const rewTooManyDec=parseCreate({...baseV3,execReward:'0.123456789'},TN10,ZH_CN,v3Spec);
+  assert.equal(rewTooManyDec.ok,false);
+  assert.equal(rewTooManyDec.execReward,null);
+  assert.equal(rewTooManyDec.execRewardError,true);
+
+  // 3) Regression: rolling-v1 and kusdt-v2 still render #cReg and #cRegAddr
+  for(const pid of ['rolling-v1','kusdt-v2']){
+    const html=createView(ctx({net:TN10,createSpecs:specs,S:{...BASE_S,form:{...BASE_S.form,protocol:pid}}})).s;
+    assert.match(html,/id="cReg"/,pid);
+    assert.match(html,/id="cRegAddr"/,pid);
+  }
 });
 

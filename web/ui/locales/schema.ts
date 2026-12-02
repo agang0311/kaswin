@@ -227,8 +227,19 @@ export interface Locale {
     protoChoiceLabel: (symbol: string, name: string, dupSymbol: boolean) => string;
     protoParallel: (name: string, maxShards: number, symbol: string) => string;
     protoSequential: (name: string, unit: string) => string;
+    customKcc20Option: string;
+    knownAssetMeta: (cidShort: string, decimals: number) => string;
+    customAssetCidLabel: string;
+    customAssetCidPlaceholder: string;
+    customAssetCidHint: (decimals: number) => string;
+    tokenLookupLoading: string;
+    tokenLookupVerified: (symbol: string, name: string, decimals: number) => string;
+    tokenLookupUnverified: (decimals: number) => string;
+    tokenLookupNotFound: string;
+    tokenLookupBalance: (amt: string, symbol: string) => string;
     ticketPriceLabel: (unit: string) => string;
     ticketPriceHint: (minAmt: string, unit: string) => string;
+    ticketPriceDecimalHint: (minAmt: string, unit: string, maxDecimals: number) => string;
     shardCapLabel: string;
     shardCapHint: (maxShards: number, shardSize: number) => string;
     drawThresholdLabel: string;
@@ -249,8 +260,15 @@ export interface Locale {
     closeHintSequential: string;
     moreOptionsSummary: string;
     moreOptionsPublicSummary: string;
+    moreOptionsExecRewardSummary: string;
+    moreOptionsRulesSummary: string;
     fixedCapInfo: (minTickets: number) => string;
+    fixedCapAutoListInfo: (minTickets: number, maxShards: number, unit: string) => string;
+    execRewardLabel: (unit: string) => string;
+    execRewardPlaceholder: (defAmt: string) => string;
+    execRewardHint: (defAmt: string, unit: string) => string;
     depositNotice: (deposit: string, unit: string) => string;
+    kcc20ShardDepositNote: (shardDep: string, kasUnit: string) => string;
     advRegistrySummary: string;
     advRegistryCheck: (unit: string) => string;
     advRegistryAddrLabel: string;
@@ -286,17 +304,26 @@ export interface Locale {
     costBalanceValue: (amt: string, unit: string) => string;
     costCurrentBalance: (amt: string, unit: string) => string;
     errUnsupportedNet: (netLabel: string, symbol: string, altProto: string) => string;
+    errAssetCidRequired: string;
+    errAssetCidHex: string;
+    errAssetCidZero: string;
+    errAssetCidFactory: string;
     errPriceInt: (unit: string) => string;
+    errPriceDecimal: (unit: string, maxDecimals: number) => string;
     errPriceMin: (minAmt: string, unit: string) => string;
     errPriceMax: (maxAmt: string, unit: string) => string;
     errCapRange: (min: number, max: string) => string;
     errMinRange: (minFloor: number) => string;
     errDurRange: string;
+    errDurRangeOf: (minMin: number, maxMin: number) => string;
+    errExecReward: (unit: string, maxDecimals: number) => string;
+    errExecRewardMax: (maxAmt: string, unit: string) => string;
     errRegAddr: (netLabel: string, prefix: string) => string;
   };
 
   round: {
     roundHeading: string;
+    roundNumberBadge: (id: string) => string;
     notFound: string;
     syncingOverview: string;
     localCacheSummary: string;
@@ -374,11 +401,15 @@ export interface Locale {
     shardPayoutHeroTitle: (tu: string, deposit: string, kasU: string) => string;
     shardRefundHeroDesc: (deposit: string, kasU: string, tu: string) => string;
     shardPayoutHeroDesc: (deposit: string, kasU: string, reward: string, tu: string) => string;
+    shardPayoutHeroWinnerDesc: (tu: string) => string;
+    shardPayoutHeroOtherDesc: (reward: string, tu: string) => string;
+    shardPayoutSelfWindowWait: (waitText: string, reward: string, tu: string) => string;
+    shardPayoutWaitingWinner: string;
     shardNeedWallet: string;
     shardConnectToClaim: string;
     shardClaimBtn: (amt: string, tu: string, cidShort: string, idx: number) => string;
-    shardPayoutSelfBtn: (cidShort: string) => string;
-    shardPayoutExecBtn: (reward: string, tu: string, cidShort: string) => string;
+    shardPayoutSelfBtn: (cidShort: string, amt?: string, tu?: string) => string;
+    shardPayoutExecBtn: (reward: string, tu: string, cidShort: string, amt?: string) => string;
     shardItemLabel: (cidShort: string) => string;
     shardPayoutBadge: string;
     shardRefundBadge: string;
@@ -407,6 +438,9 @@ export interface Locale {
     techTimeout: string;
     techTimeoutVal: string;
     techTotalFees: string;
+    techKaswinCid: string;
+    techRoundId: string;
+    techRouteKey: string;
     techFullCid: string;
     techOrigin: string;
     techOriginTitle: string;
@@ -415,8 +449,10 @@ export interface Locale {
     techSource: string;
     techSourceImported: string;
     techSourceLocal: string;
+    techSourceSynced: string;
     drawVerifySummary: string;
     drawVerifyOk: (ticket: number, shard: number, record: number) => string;
+    drawVerifyOkV3: (ticket: number, shard: number, record: number) => string;
     drawVerifyBad: string;
     drawVerifyLoading: string;
     drawVerifyNeedNode: string;
@@ -430,7 +466,9 @@ export interface Locale {
     drawVerifyTotal: string;
     drawVerifySeed: string;
     drawVerifyDigest: string;
+    drawVerifyPrefix: string;
     drawVerifySample: string;
+    drawVerifySampleV3: string;
     drawVerifyFormula: (sample: string, total: number, ticket: number) => string;
     drawVerifyCopyPython: string;
     drawVerifyHint: string;
@@ -502,6 +540,7 @@ export interface Locale {
     shardMineTag: (n: string) => string;
     shardCollapse: string;
     shardRecycledBody: (refunded: boolean, tickets: string, hasHash: boolean) => {before: string; hashLabel: string; after: string};
+    shardCompactFrozenBody: (tickets: string, hasHash: boolean) => {before: string; hashLabel: string; after: string};
     shardRefundTxs: (n: number) => string;
     shardNoBuys: string;
     shardMatrixAria: string;
@@ -521,6 +560,16 @@ export interface Locale {
     tipNoRefundIndex: string;
     closeWaitFallback: string;
     closeReadyFallback: string;
+    closeEmptyTitle: string;
+    closeEmptyVerb: string;
+    closeEmptyDesc: (kasUnit: string) => string;
+    closeStartTitle: (curStep: number, totalSteps: number) => string;
+    closeStartVerb: (curStep: number, totalSteps: number) => string;
+    closeStartDesc: (openedShards: number, totalSteps: number) => string;
+    closeCollectTitle: (curStep: number, totalSteps: number) => string;
+    closeCollectVerb: (curStep: number, totalSteps: number) => string;
+    closeCollectDesc: (batchShards: number, collected: number, opened: number) => string;
+    closeCollectingBanner: (collected: number, opened: number) => string;
   };
 
   mine: {
@@ -621,6 +670,9 @@ export interface Locale {
     advConnSummary: string;
     nodesLabel: (netLabel: string) => string;
     nodeConnected: (url: string) => string;
+    nodeIndexerFreeYes: string;
+    nodeIndexerFreeNo: string;
+    nodeIndexerFreeChecking: string;
     nodeConnectFailed: string;
     nodeNotConnected: string;
     indexerLabel: string;
@@ -631,6 +683,8 @@ export interface Locale {
     indexerMissing: (assets: string) => string;
     indexerFailed: string;
     indexerUnconfigured: string;
+    indexerUnconfiguredNodeOk: string;
+    indexerUnconfiguredNodeWarn: string;
     backupHeading: string;
     exportAll: string;
     importFile: string;
@@ -652,6 +706,8 @@ export interface Locale {
     confirmPay: string;
     confirmReceive: string;
     confirmDepositLocked: string;
+    confirmCollectReserve: string;
+    confirmCollectReserveHint: string;
     confirmDepositReturned: string;
     confirmDepositReturnedHint: string;
     confirmNonRefundable: string;
@@ -665,6 +721,7 @@ export interface Locale {
     confirmTokenDestExecWinner: string;
     confirmTokenDestRefund: string;
     confirmDepositHintShard: string;
+    confirmDepositHintShardKas: string;
     confirmDepositHintMgr: string;
     confirmNonRefundGenesis: string;
     confirmNonRefundPayout: string;
@@ -712,7 +769,7 @@ export interface Locale {
     verifyNotConfirmedToast: string;
     verifyCaughtUpToast: (steps: number) => string;
     verifyConsistentToast: string;
-    planAction: (action: string, p: {qty: number; n: number; fee: string; unit: string; tokenUnit?: string; hasReg: boolean; isParallel?: boolean}) => string;
+    planAction: (action: string, p: {qty: number; n: number; fee: string; unit: string; tokenUnit?: string; hasReg: boolean; supportsRegistry?: boolean; shardDeposit?: string; isParallel?: boolean}) => string;
     extSessionLostToast: string;
     prepareModalTitle: string;
     prepareModalStep: string;
@@ -786,7 +843,12 @@ export interface Locale {
     testingConn: string;
     probeNodeOk: (url: string, netLabel: string, daa: string, ms: number) => {before: string; bold: string; after: string};
     probeNodeWarn: (err: string) => string;
+    probeIndexerFreeFull: string;
+    probeIndexerFreePartial: string;
+    probeIndexerFreeNo: string;
     probeIndexerNone: string;
+    probeIndexerNoneOk: string;
+    probeIndexerNoneWarn: string;
     probeIndexerMissing: (cnt: number, miss: string) => string;
     probeIndexerOk: (cnt: number, stale: boolean, covAssets: string | null) => string;
     probeIndexerWarn: (err: string) => string;

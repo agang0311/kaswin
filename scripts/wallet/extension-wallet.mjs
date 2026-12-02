@@ -207,7 +207,7 @@ export async function openExtensionWallet(id,{globals=globalThis,onInvalidate=()
         }else if(rawSig.length===si.prebuiltSignatureScript.length){
           candidate.transaction.inputs[si.inputIndex].signatureScript=rawSig;
         }else{
-          throw Object.assign(new Error('当前扩展钱包不支持对 KCC-20 合约输入签名，请改用 Kaspire 钱包购买 kUSDT 票。'),{code:'USER'});
+          throw Object.assign(new Error('当前扩展钱包不支持对 KCC-20 合约输入签名，请改用 Kaspire 钱包购买 KCC-20 票。'),{code:'USER'});
         }
       }
       await verifyOrdinarySignatures(candidate);await assertSession(deadline);

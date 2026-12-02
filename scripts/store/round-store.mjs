@@ -58,14 +58,15 @@ export function sanitizeDiscoveredRound(raw) {
   const daa=raw.acceptingDaa;
   out.acceptingDaa=typeof daa==='string'&&DEC_UINT.test(daa)?daa:(typeof daa==='number'&&Number.isSafeInteger(daa)&&daa>=0?daa:null);
   out.updatedAt=typeof raw.updatedAt==='number'&&Number.isFinite(raw.updatedAt)&&raw.updatedAt>=0?Math.trunc(raw.updatedAt):null;
-  if(raw.source==='rest'||raw.source==='indexer')out.source=raw.source;
+  if(raw.source==='rest'||raw.source==='indexer'||raw.source==='node')out.source=raw.source;
   if(typeof raw.genesisTxid==='string'&&HASH64.test(raw.genesisTxid))out.genesisTxid=raw.genesisTxid;
   if(typeof raw.profileId==='string'&&HASH64.test(raw.profileId))out.profileId=raw.profileId;
   if(typeof raw.subPhase==='string'&&raw.subPhase.length<=32)out.subPhase=raw.subPhase;
   if(raw.asset&&typeof raw.asset==='object'&&['KAS','KCC20'].includes(raw.asset.kind)
     &&typeof raw.asset.symbol==='string'&&raw.asset.symbol.length>=1&&raw.asset.symbol.length<=16
     &&Number.isInteger(raw.asset.decimals)&&raw.asset.decimals>=0&&raw.asset.decimals<=18) {
-    const tid=raw.asset.kind==='KCC20'&&typeof raw.asset.tokenCovenantId==='string'&&HASH64.test(raw.asset.tokenCovenantId)?raw.asset.tokenCovenantId:null;
+    const rawTid=typeof raw.asset.tokenCovenantId==='string'?raw.asset.tokenCovenantId:(typeof raw.asset.assetCid==='string'?raw.asset.assetCid:null);
+    const tid=raw.asset.kind==='KCC20'&&typeof rawTid==='string'&&HASH64.test(rawTid)?rawTid:null;
     if(raw.asset.kind==='KAS'||tid) out.asset={kind:raw.asset.kind,symbol:raw.asset.symbol,decimals:raw.asset.decimals,tokenCovenantId:tid};
   }
   if(raw.settlementProgress&&typeof raw.settlementProgress==='object'
@@ -141,14 +142,14 @@ export class RoundStore {
       if(!val||typeof val!=='object')return null;
       const rounds=sanitizeDiscoveredRounds(val.rounds);
       const savedAt=typeof val.savedAt==='number'&&Number.isFinite(val.savedAt)&&val.savedAt>=0?Math.trunc(val.savedAt):0;
-      const origin=val.origin==='rest'?'rest':'indexer';
+      const origin=val.origin==='rest'?'rest':(val.origin==='node'?'node':'indexer');
       const base=typeof val.base==='string'&&val.base.length<=512?val.base:'';
       return {rounds,savedAt,origin,base};
     }catch{return null;}
   }
   async writeDiscovery({rounds,origin='indexer',base='',savedAt=Date.now()}={}){
     const payload={
-      v:1,rounds:sanitizeDiscoveredRounds(rounds),origin:origin==='rest'?'rest':'indexer',
+      v:1,rounds:sanitizeDiscoveredRounds(rounds),origin:origin==='rest'?'rest':(origin==='node'?'node':'indexer'),
       base:typeof base==='string'?base.slice(0,512):'',
       savedAt:typeof savedAt==='number'&&Number.isFinite(savedAt)&&savedAt>=0?Math.trunc(savedAt):Date.now(),
     };
@@ -169,11 +170,14 @@ export class RoundStore {
   }
   async list(){return (await this.store.list(this.prefix)).map(x=>({round:x.record.value,revision:x.record.revision}));}
   async get(cid){const r=await this.store.get(this.key(cid));return r?{round:r.value,revision:r.revision}:null;}
-  /** Atomic create. Refuses an existing cid and any record whose pending intent shares an input with the new one. */
+  /** Atomic create. Refuses an existing cid, any concurrent unresolved v3 GENESIS across factory slots, and any pending intent sharing an input. */
   async create(round){
     const mine=new Set(intentOutpoints(round));
+    const isV3Genesis=round?.intent?.action==='GENESIS'&&(round.protocol==='kaswin-v3'||!!round.v3);
     return this.store.insertIfAbsentWithCheck(this.key(round.cid),round,this.prefix,rows=>{
       for(const {record} of rows){const o=record.value;
+        if(isV3Genesis&&intentBlocks(o.intent)&&o.intent.action==='GENESIS'&&(o.protocol==='kaswin-v3'||!!o.v3))
+          throw Object.assign(new Error('INTENT_UNRESOLVED_REPLACEMENT_BLOCKED'),{code:'INTENT_UNRESOLVED_REPLACEMENT_BLOCKED'});
         if(intentBlocks(o.intent)&&intentOutpoints(o).some(k=>mine.has(k)))throw Object.assign(new Error('INPUT_RESERVED_BY_PENDING_INTENT'),{code:'INPUT_RESERVED_BY_PENDING_INTENT'});}
     });
   }

@@ -682,7 +682,10 @@ test('kusdt-v2 GENESIS tracking, multi-profile indexer scope, and controller des
   });
   const det = await multiClient.roundDetail(prepared.cid);
   assert.equal(det.profileId, v2Profile.id);
-  await assert.rejects(() => multiClient.roundDetail('ff'.repeat(32)), /INDEXER_SCOPE/);
+  // A multi-protocol KCI may report its legacy profile at the envelope level.
+  // The caller must authenticate the returned protocol data before use.
+  const legacyEnvelope = await multiClient.roundDetail('ff'.repeat(32));
+  assert.equal(legacyEnvelope.profileId, 'ee'.repeat(32));
 
   // Unconfirmed GENESIS must NOT be prematurely marked accepted while node has no UTXO yet
   let mined = false;

@@ -13,6 +13,7 @@ import {assertNodeNetwork, checkServerIdentity} from './node-identity.mjs';
 import {requireNet} from './network-schema.mjs';
 
 const READ = new Set(['getServerInfo', 'getInfo', 'getBlockDagInfo', 'getSink', 'getSinkBlueScore', 'getBlock', 'getUtxosByAddresses',
+  'getUtxosByCovenantIds', 'getTransactionsByAcceptingBlock',
   'getVirtualChainFromBlock', 'getVirtualChainFromBlockV2', 'getFeeEstimate', 'getFeeEstimateExperimental', 'getSeqCommitLaneProof', 'getMempoolEntriesByAddresses', 'getMempoolEntry']);
 const MAX_FRAME = 64 * 1024 * 1024;
 

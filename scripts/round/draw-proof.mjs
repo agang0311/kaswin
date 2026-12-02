@@ -44,25 +44,35 @@ export async function locateRollingDrawTarget(rpc,accepting,boundary) {
  return null;
 }
 export async function acquirePassAProof(rpc,manager,accepting) {
- const ev=await acceptedAt(rpc,manager.outpoint.transactionId,accepting),o=ev.tx.outputs[manager.outpoint.index];
- check(o?.value===manager.value&&o.covenant?.covenantId===manager.cid&&o.scriptPublicKey.script===manager.spk.script&&ev.acceptingDaa===manager.utxoDaa,'PROOF_CLOSE_CONTEXT');
  const boundary=manager.utxoDaa+DRAW_DELAY;
  check(manager.currentDaa>=boundary&&manager.currentDaa<manager.utxoDaa+TIMEOUT_DELAY-1000n,'PROOF_WINDOW');
- const located=await locateRollingDrawTarget(rpc,accepting,boundary);
+ const [ev,located]=await Promise.all([
+   acceptedAt(rpc,manager.outpoint.transactionId,accepting),
+   locateRollingDrawTarget(rpc,accepting,boundary),
+ ]);
+ const o=ev.tx.outputs[manager.outpoint.index];
+ check(o?.value===manager.value&&o.covenant?.covenantId===manager.cid&&o.scriptPublicKey.script===manager.spk.script&&ev.acceptingDaa===manager.utxoDaa,'PROOF_CLOSE_CONTEXT');
  check(located,'PROOF_FIRST_CROSSING');
  const [parent,target]=await Promise.all([block(rpc,located.parentHash,true),block(rpc,located.target.hash,true)]);
  check(target.header.selectedParent===parent.header.hash,'PROOF_FIRST_CROSSING');
  const blocks=new Map([[parent.header.hash,parent],[target.header.hash,target]]);
  const needed=[...new Set([...parent.blues,...parent.reds,...target.blues,...target.reds,parent.header.selectedParent,target.header.selectedParent])].filter(hash=>{unhex(hash,32);return !blocks.has(hash);});
- for(let i=0;i<needed.length;i+=8) {
-   const batch=needed.slice(i,i+8),fetched=await Promise.all(batch.map(hash=>block(rpc,hash,true,false)));
-   for(let j=0;j<batch.length;j++)blocks.set(batch[j],fetched[j]);
- }
- const [parentLane,targetLane]=await Promise.all([parent,target].map(b=>rpc.call('getSeqCommitLaneProof',{blockHash:b.header.hash,laneKey:COINBASE_LANE_KEY})));
+ const [parentLane,targetLane]=await Promise.all([
+   rpc.call('getSeqCommitLaneProof',{blockHash:parent.header.hash,laneKey:COINBASE_LANE_KEY}),
+   rpc.call('getSeqCommitLaneProof',{blockHash:target.header.hash,laneKey:COINBASE_LANE_KEY}),
+   (async()=>{
+     for(let i=0;i<needed.length;i+=24) {
+       const batch=needed.slice(i,i+24),fetched=await Promise.all(batch.map(hash=>block(rpc,hash,true,false)));
+       for(let j=0;j<batch.length;j++)blocks.set(batch[j],fetched[j]);
+     }
+   })(),
+ ]);
  const proof=assemblePassA({boundaryDaa:boundary,parent,target,parentLane:{...parentLane,laneKey:COINBASE_LANE_KEY},targetLane:{...targetLane,laneKey:COINBASE_LANE_KEY},blocks});
- const freshPair=await Promise.all([parent,target].map(b=>block(rpc,b.header.hash)));
+ const [freshPair,confirmation]=await Promise.all([
+   Promise.all([parent,target].map(b=>block(rpc,b.header.hash))),
+   confirmDrawTargetWithRetry(rpc,drawTargetFromOpening(proof.opening)),
+ ]);
  for(let i=0;i<2;i++) {const b=i===0?parent:target,fresh=freshPair[i];check(fresh.header.seqCommit===b.header.seqCommit&&fresh.header.selectedParent===b.header.selectedParent,'PROOF_REORG');}
- const confirmation=await confirmDrawTargetWithRetry(rpc,drawTargetFromOpening(proof.opening));
  return {...proof,confirmation,accessor:{blockHash:proof.target.hash,sequenceCommitment:proof.target.seqCommit}};
 }
 export async function acquireRollingProof(rpc,manager,profile,accepting) {

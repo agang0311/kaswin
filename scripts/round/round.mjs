@@ -220,9 +220,10 @@ function buildTerminalHistory(terminal,round,profile) {
     shards:prev.indices.map(idx=>({end:idx.end,hash:idx.hash,records:byHash.get(idx.hash)??null})),
   };
 }
-const cloneRoundShell=round=>({...round,settings:{...round.settings},origin:{...round.origin},
+const cloneRoundShell=round=>({...round,settings:{...round.settings},...(round.origin?{origin:{...round.origin}}:{}),
   manager:round.manager?{...round.manager,outpoint:{...round.manager.outpoint},spk:{...round.manager.spk}}:null,
   frozen:(round.frozen??[]).map(f=>({...f,outpoint:{...f.outpoint},spk:{...f.spk}})),
+  ...(round.v3?{v3:{...round.v3,shards:(round.v3.shards??[]).map(s=>s?{...s,...(s.outpoint?{outpoint:{...s.outpoint}}:{}),...(s.spk?{spk:{...s.spk}}:{})}:s)}}:{}),
   receipts:(round.receipts??[]).slice(),
   pending:(round.pending??[]).map(p=>({...p})),
 });
@@ -319,8 +320,9 @@ export function moveCandidate(round,txid,{acceptingBlock,acceptingDaa}) {
   r.receipts[rcIdx]=rc;
   rc.reaccepted.push({acceptingBlock:rc.acceptingBlock,acceptingDaa:rc.acceptingDaa});
   if(r.accepting===rc.acceptingBlock)r.accepting=acceptingBlock;
-  if(r.manager?.outpoint.transactionId===txid)Object.assign(r.manager,{utxoDaa:acceptingDaa,daa:acceptingDaa});
+  if(r.manager?.outpoint.transactionId===txid)Object.assign(r.manager,{utxoDaa:acceptingDaa,daa:acceptingDaa,daaScore:acceptingDaa});
   for(const f of r.frozen)if(f.outpoint.transactionId===txid)Object.assign(f,{utxoDaa:acceptingDaa,daa:acceptingDaa});
+  if(Array.isArray(r.v3?.shards))for(const s of r.v3.shards)if(s?.outpoint?.transactionId===txid)Object.assign(s,{utxoDaa:acceptingDaa,daa:acceptingDaa});
   rc.acceptingBlock=p.acceptingBlock=acceptingBlock;rc.acceptingDaa=p.acceptingDaa=acceptingDaa.toString();delete p.limboSince;
   return r;
 }

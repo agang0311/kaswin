@@ -10,14 +10,18 @@ import {
   connectNetwork,
   createIndexerClient,
   getAssetUtxos,
+  inflateProtocolBundles,
   kasAsset,
   makeController,
   matchBuyReceiptAuto,
   matchRefundReceiptAuto,
   openStore,
+  probeNodeIndexerFreeSupport,
+  probeUrlIndexerFreeSupport,
   pubkeyToAddress,
   readDrawProgress,
 } from './bridge.ts';
+import type {NodeIndexerFreeCaps} from './bridge.ts';
 import {classifyRejection} from '../../scripts/tracking/conflict.mjs';
 import {getLocale,setLocale,resolveLocale,nextLocale} from '../ui/locales/index.ts';
 import type {Locale} from '../ui/locales/index.ts';
@@ -25,7 +29,7 @@ import {parseNodeList} from './settings.ts';
 import {deferPointerRender} from '../ui/interaction.ts';
 import {availableExtensionWallets} from '../../scripts/wallet/extension-wallet.mjs';
 import {isMobileBrowser,KASPIRE_WAKE_LINK,renderPairingQrDataUrl,triggerAppLink} from '../../scripts/wallet/kaspire-wallet.mjs';
-import {indexerBase} from '../../scripts/round/indexer-client.mjs';
+import {indexerBase} from '../../scripts/round/indexer-http.mjs';
 import {formatTkas,formatTkasFixed,shortHash} from '../ui/format.mjs';
 import {TN10_PROFILE_ID} from '../../scripts/contract/protocol.mjs';
 import {$,put,html,ic,toast,copyText,download,modal,closeModal,lockModal,initModal,modalOpen} from '../ui/ui.ts';
@@ -56,6 +60,7 @@ import type {
   Prepared,
   Profile,
   ProtocolAdapterLike,
+  ProtocolCreateSpec,
   ProtocolRegistryLike,
   Receipt,
   Round,
@@ -64,6 +69,7 @@ import type {
   ShardRecordView,
   ShardView,
   SubmissionProgress,
+  TokenMetadataView,
   UiState,
   VerifyState,
   WalletView,
@@ -91,7 +97,7 @@ const switchNetwork=()=>{
 
 const PREFIX=`kaswin-rolling-${activeNet.key}:`,ADDR_PREFIX=activeNet.addressPrefix,EX=activeNet.explorer,UNIT=activeNet.unit;
 const LS={get<T>(k: string,d: T): T{try{const v=localStorage.getItem(PREFIX+k);return v==null?d:JSON.parse(v) as T;}catch{return d;}},set(k: string,v: unknown): void{try{localStorage.setItem(PREFIX+k,JSON.stringify(v));}catch{}}};
-const DISCOVERY_LS_KEY=`discovered:${TN10_PROFILE_ID}`;
+const DISCOVERY_LS_KEY=`discovered:${defaultCreateProfileId}`;
 const discoveryCache: DiscoveryCacheLike={
   read:()=>LS.get<DiscoveryCacheSnapshot|null>(DISCOVERY_LS_KEY,null),
   write:(snap: DiscoveryCacheSnapshot)=>LS.set(DISCOVERY_LS_KEY,snap),
@@ -142,19 +148,32 @@ applyShellLocale();
 const overrideNode=activeNet.key==='mainnet'?__KASWIN_DEFAULT_MAINNET_NODE__:__KASWIN_DEFAULT_TN10_NODE__;
 const overrideIndexer=activeNet.key==='mainnet'?__KASWIN_DEFAULT_MAINNET_INDEXER__:__KASWIN_DEFAULT_TN10_INDEXER__;
 const defaultNode=overrideNode||activeNet.web.nodes.join('\n');
-const defaultIndexer=overrideIndexer||activeNet.web.indexer;
+const defaultIndexer=overrideIndexer||activeNet.web.indexer||'';
 const initialNodes=((): string=>{
   const saved=LS.get<string|null>('nodes',null);
   if(saved===null)return defaultNode;
   if(overrideNode&&saved===activeNet.web.nodes.join('\n'))return defaultNode;
+  // Auto-migrate legacy multi-node public defaults to the cd311 default node without clobbering custom user nodes.
+  const lines=saved.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  const legacyTn10=lines.length===5&&lines[0]==='wss://tn10.kaspay.top/wrpc'&&lines[1]==='wss://vector-10.kaspa.green/kaspa/testnet-10/wrpc/json';
+  const legacyMain=lines.length===8&&lines[0]==='wss://kate.kaspa.red/kaspa/mainnet/wrpc/json'&&lines[4]==='wss://dina.kaspa.green/kaspa/mainnet/wrpc/json';
+  if(legacyTn10||legacyMain)return defaultNode;
   return saved;
 })();
 const initialIndexer=((): string=>{
   const saved=LS.get<string|null>('indexer',null);
+  const migrated=LS.get<boolean>('migratedNoDefaultIndexerV3',false);
+  if(!migrated)LS.set('migratedNoDefaultIndexerV3',true);
   if(saved===null)return defaultIndexer;
   if(overrideIndexer&&saved.replace(/\/+$/,'')===activeNet.web.indexer.replace(/\/+$/,''))return defaultIndexer;
-  // Migrate the previous Profile-qualified API on the same host; preserve explicitly configured hosts and empty opt-out.
-  return saved.replace(/\/+$/,'').replace(`/rolling/v1/${TN10_PROFILE_ID}`,'');
+  // Migrate deprecated/previous built-in default indexers once (preserving later manual user settings).
+  const norm=saved.replace(/\/+$/,'').replace(`/rolling/v1/${TN10_PROFILE_ID}`,'');
+  if(norm==='https://indexer.kaspay.top/tn10'||norm==='https://indexer.kaspay.top/mainnet')return defaultIndexer;
+  if(!migrated&&!defaultIndexer&&(norm==='https://cd311.cn:888/indexer/tn10'||norm==='https://cd311.cn:888/indexer/mainnet')){
+    LS.set('indexer','');
+    return '';
+  }
+  return norm;
 })();
 const ex: Explorer={
   tx:(id: string)=>`${EX}/transactions/${id}`,addr:(a: string)=>`${EX}/addresses/${a}`,block:(h: string)=>`${EX}/blocks/${h}`,
@@ -175,6 +194,102 @@ let protocols: ProtocolRegistryLike,primaryProfileId=TN10_PROFILE_ID,store: Roun
 let shardCache: {key: string;shards: ShardView[]|null}={key:'',shards:null};
 const itemCache=new Map<string,{fp: string;item: Item}>();
 const drawCache=new Map<string,DrawResult>(),drawResolveState=new Map<string,{inFlight: boolean; attempts: number; nextAt: number}>();
+const tokenLookupCache=new Map<string,TokenMetadataView>();
+const tokenLookupInflight=new Set<string>();
+const ZERO_CID='00'.repeat(32);
+const HASH64_RE=/^[0-9a-f]{64}$/;
+interface SavedTokenMeta {symbol: string; name?: string; decimals: number; verified?: boolean; source?: string}
+function hydrateSavedTokenMetadata() {
+  const saved=LS.get<Record<string,SavedTokenMeta>>('kcc20Meta',{});
+  const proto=protocols?.defaultForCreate?.();
+  for(const [cid,m] of Object.entries(saved)){
+    const norm=cid.toLowerCase();
+    if(!HASH64_RE.test(norm)||norm===ZERO_CID||!m?.symbol)continue;
+    proto?.registerTokenMetadata?.(norm,{...m,network:activeNet.key});
+    tokenLookupCache.set(norm,{cid:norm,status:'resolved',symbol:m.symbol,name:m.name??m.symbol,decimals:m.decimals,verified:!!m.verified,existsOnChain:true,source:m.source??'cache'});
+  }
+}
+function persistTokenMeta(cid: string, m: SavedTokenMeta) {
+  const saved=LS.get<Record<string,SavedTokenMeta>>('kcc20Meta',{});
+  saved[cid]={symbol:m.symbol,name:m.name??m.symbol,decimals:m.decimals,verified:!!m.verified,source:m.source};
+  const keys=Object.keys(saved);
+  if(keys.length>64)for(const k of keys.slice(0,keys.length-64))delete saved[k];
+  LS.set('kcc20Meta',saved);
+}
+async function resolveTokenMeta(rawCid: string,{fetchBalance=false,force=false}:{fetchBalance?: boolean;force?: boolean}={}) {
+  const cid=rawCid.trim().toLowerCase();
+  if(!HASH64_RE.test(cid)||cid===ZERO_CID)return;
+  const proto=ctl?.protocols?.defaultForCreate?.()??protocols?.defaultForCreate?.();
+  if(!proto?.resolveTokenMetadata)return;
+  const w=ctl?.state.wallet;
+  const rpc=ctl?.state.rpc;
+  const needBal=fetchBalance&&!!w?.key&&!!rpc;
+  const existing=tokenLookupCache.get(cid);
+  const inflightKey=`${cid}|${needBal?w!.key:''}|${rpc?'1':'0'}`;
+  if(tokenLookupInflight.has(inflightKey))return;
+  if(!force&&existing?.status==='resolved'&&(existing.verified||(!rpc&&!existing.existsOnChain))&&(!needBal||existing.balance!=null))return;
+  tokenLookupInflight.add(inflightKey);
+  if(!existing)tokenLookupCache.set(cid,{cid,status:'loading'});
+  if(S.view==='create')render();
+  try{
+    const meta=await proto.resolveTokenMetadata(cid,{rpc,net:activeNet}) as {symbol?: string;name?: string;decimals?: number;verified?: boolean;existsOnChain?: boolean;source?: string}|null;
+    let bal: bigint|null=existing?.balance??null;
+    if(needBal&&proto.discoverWalletTokenBalance){
+      try{
+        const b=await proto.discoverWalletTokenBalance(cid,{rpc,indexer:ctl.state.indexer,ownerPk:w!.key,net:activeNet});
+        bal=b.source?b.balance:null;
+      }catch{}
+    }
+    const next: TokenMetadataView={
+      cid,
+      status:'resolved',
+      symbol:meta?.symbol,
+      name:meta?.name,
+      decimals:meta?.decimals,
+      verified:meta?.verified,
+      existsOnChain:meta?.existsOnChain,
+      source:meta?.source,
+      balance:bal,
+    };
+    tokenLookupCache.set(cid,next);
+    if(meta?.symbol&&(meta.verified||meta.source==='kasvio'||meta.source==='kcc23-chain')){
+      persistTokenMeta(cid,{symbol:meta.symbol,name:meta.name,decimals:meta.decimals??6,verified:meta.verified,source:meta.source});
+      itemCache.clear();rebuild();
+    }
+    render();
+  }catch{
+    if(tokenLookupCache.get(cid)?.status==='loading')tokenLookupCache.delete(cid);
+  }finally{
+    tokenLookupInflight.delete(inflightKey);
+  }
+}
+function ensureCustomCreateTokenLookup(force=false) {
+  if(S.form.assetMode!=='custom')return;
+  const raw=(S.form.customAssetCid??'').trim().toLowerCase();
+  if(!HASH64_RE.test(raw)||raw===ZERO_CID)return;
+  void resolveTokenMeta(raw,{fetchBalance:true,force});
+}
+function resolveActiveRoundTokens() {
+  const cids=new Set<string>();
+  for(const it of items){
+    const ac=String((it.r.v3 as Record<string,unknown>|null|undefined)?.assetCid??it.asset?.tokenCovenantId??'').toLowerCase();
+    if(HASH64_RE.test(ac)&&ac!==ZERO_CID)cids.add(ac);
+  }
+  for(const d of (ctl?.state.discovered??[])){
+    const ac=String((d.protocolData as Record<string,unknown>|undefined)?.assetCid??d.asset?.tokenCovenantId??'').toLowerCase();
+    if(HASH64_RE.test(ac)&&ac!==ZERO_CID)cids.add(ac);
+  }
+  for(const cid of cids){
+    const hit=tokenLookupCache.get(cid);
+    if(!hit||(hit.status==='resolved'&&!hit.verified&&ctl?.state.rpc))void resolveTokenMeta(cid);
+  }
+}
+function currentCustomTokenLookup(): TokenMetadataView|null {
+  if(S.form.assetMode!=='custom')return null;
+  const raw=(S.form.customAssetCid??'').trim().toLowerCase();
+  if(!HASH64_RE.test(raw)||raw===ZERO_CID)return null;
+  return tokenLookupCache.get(raw)??null;
+}
 const walletActivityAt=new Map<string,number>();
 let walletActivityInFlight: string|null=null;
 const canSign=(wallet: WalletView|null): boolean=>!!wallet&&(wallet.kind==='key'||wallet.kind==='extension');
@@ -209,7 +324,7 @@ const roundStateFp=(r: Round,adapter=adapterOf(r)): string=>
 function buildItem(r: Round,d: bigint|null,t: Record<string,number>,own: Record<string,string>): Item {
   const adapter=adapterOf(r);
   const daaKey=r.terminal?'':(d??'');
-  const fp=[roundStateFp(r,adapter),r.intent?.status??'',r.halted??'',r.pending?.length??0,daaKey,t[r.cid]??0,own[r.cid]??''].join('|');
+  const fp=[L().key,roundStateFp(r,adapter),r.intent?.status??'',r.halted??'',r.pending?.length??0,daaKey,t[r.cid]??0,own[r.cid]??''].join('|');
   const cached=itemCache.get(r.cid);
   if(cached&&cached.fp===fp&&cached.item.r===r)return cached.item;
   let f: Partial<Facts>={module:null},a: Item['a']={};
@@ -226,7 +341,7 @@ function buildItem(r: Round,d: bigint|null,t: Record<string,number>,own: Record<
     tickets:f.tickets??(r.terminal?r.bought:0)};
   if(!facts.owner)facts.owner=own[r.cid]??null;   // the owner is only readable while the round has a manager UTXO; later it comes from the cache below
   const value=adapter?.lockedSompi?adapter.lockedSompi(r):(r.manager?r.manager.value+r.frozen.reduce((n: bigint,x)=>n+x.value,0n):0n);
-  const asset=adapter?.assetFor(activeNet);
+  const asset=adapter?.assetForRound?adapter.assetForRound(r,activeNet):adapter?.assetFor(activeNet);
   const protocolMeta=adapter?.viewMeta?.(activeNet);
   const item: Item={r,f: facts,a,ph:phaseOf(r,facts),value,at:t[r.cid]??0,asset,protocolMeta};
   itemCache.set(r.cid,{fp,item});
@@ -254,7 +369,7 @@ async function refresh() {
   if(seq!==refreshSeq)return;                       // a newer refresh already read newer data; never render an older snapshot over it
   const prevByCid=new Map(lastRounds.map(r=>[r.cid,r]));
   const progressed=lastRounds.length>0&&rs.some(r=>{const p=prevByCid.get(r.cid);return p&&(p.step!==r.step||p.terminal!==r.terminal||p.manager?.outpoint.transactionId!==r.manager?.outpoint.transactionId);});
-  lastRounds=rs;rebuild();
+  lastRounds=rs;rebuild();resolveActiveRoundTokens();
   if(previewRound&&items.some(i=>i.r.cid===previewRound!.cid))previewRound=null;
   const ls=ctl.state.lastSynced;
   if(ls&&S.cid===ls.cid&&Date.now()-ls.at<10000){
@@ -339,7 +454,7 @@ const detail=(): Detail|null=>{
   const shards=shardsFor(it);
   const adapter=adapterOf(it.r);
   const isWinner=!!it.f.winnerKey&&it.f.winnerKey===ctl.state.wallet?.key;
-  const interactive=adapter?.interactiveModel?adapter.interactiveModel(r,{isWinner}):null;
+  const interactive=adapter?.interactiveModel?adapter.interactiveModel(r,{isWinner,currentDaa:daa,net:activeNet}):null;
   const receiptMatcher=adapter?{
     buyReceipt:(sh: ShardView,rec: ShardRecordView)=>
       adapter.matchBuyReceipt?adapter.matchBuyReceipt(sh,rec,r,shards):matchBuyReceiptAuto(sh,rec,r,shards),
@@ -396,9 +511,13 @@ function mineData(): MineData|null {
   return {rounds,txs:txs.reverse().slice(0,100)};
 }
 async function resolveDrawHint(cid: string,force=false) {
-  const it=items.find(i=>i.r.cid===cid);const rpc=ctl.state.rpc;
-  if(!it||!rpc||it.r.draw?.proof||drawCache.get(cid)?.proof||!it.r.receipts.some(t=>t.action==='DRAW'))return;
+  const curDetail=S.view==='round'&&S.cid===cid?detail():null;
+  const it=items.find(i=>i.r.cid===cid)??(curDetail?.r.cid===cid?curDetail:null);
+  const rpc=ctl.state.rpc;
+  const canVerifyDraw=!!it&&((it.r.receipts?.some(t=>t.action==='DRAW')??false)||!!it.r.draw?.txid||!!it.f.winnerKey);
+  if(!it||!rpc||it.r.draw?.proof||drawCache.get(cid)?.proof||!canVerifyDraw)return;
   const st=drawResolveState.get(cid)??{inFlight:false,attempts:0,nextAt:0};
+  if(force){st.attempts=0;st.nextAt=0;}
   const now=Date.now();
   if(st.inFlight||(!force&&(st.attempts>=8||now<st.nextAt)))return;
   st.inFlight=true;
@@ -446,13 +565,41 @@ const observedDrawProgress=(): DrawProgress|null=>{
 };
 const compatibleProfilesList=()=>ctl.protocols.compatibleProfiles(activeNet);
 const createSpecsList=()=>ctl.protocols.createSpecs(activeNet);
+const enrichDiscovered=()=>ctl.state.discovered.map(d=>{
+  if(!d.asset||d.asset.kind!=='KCC20')return d;
+  const cid=String(d.asset.tokenCovenantId??(d.protocolData as Record<string,unknown>|undefined)?.assetCid??'').toLowerCase();
+  if(!HASH64_RE.test(cid)||cid===ZERO_CID)return d;
+  const cached=tokenLookupCache.get(cid);
+  if(!cached||cached.status!=='resolved'||!cached.symbol||!(cached.verified||cached.source==='kasvio'||cached.source==='kcc23-chain'||cached.source==='pinned'||cached.source==='cache'))return d;
+  const dec=Number.isInteger(cached.decimals)?cached.decimals!:d.asset.decimals;
+  if(d.asset.symbol===cached.symbol&&d.asset.decimals===dec&&d.asset.tokenCovenantId===cid)return d;
+  return {...d,asset:{...d.asset,symbol:cached.symbol,decimals:dec,tokenCovenantId:cid}};
+});
 const ctxt=(): Ctx=>{const loc=L();conn.discoveredSource=ctl.state.discoveredSource??null;conn.indexerProfiles=ctl.state.indexerInfo?.profiles??null;return {net:activeNet,items,S,wallet:ctl.state.wallet,balance,daa,conn,busy:ctl.state.busy,ex,logs:ctl.state.logs,gate,detail:S.view==='round'?detail():null,
-  mine:S.view==='mine'?mineData():null,verify:verifyFor(S.cid),discovered:ctl.state.discovered,indexerMore:ctl.state.indexerCursor!==null,walletOptions:availableExtensionWallets(),saved:savedCids,checkProgress,submission,daaObservedAt,drawProgress:observedDrawProgress(),supportedProfiles:new Set(ctl.protocols.profileIds()),compatibleProfiles:compatibleProfilesList(),createSpecs:createSpecsList(),L:loc,lang:loc.key};};
+  mine:S.view==='mine'?mineData():null,verify:verifyFor(S.cid),discovered:enrichDiscovered(),indexerMore:ctl.state.indexerCursor!==null,walletOptions:availableExtensionWallets(),saved:savedCids,checkProgress,submission,daaObservedAt,drawProgress:observedDrawProgress(),supportedProfiles:new Set(ctl.protocols.profileIds()),compatibleProfiles:compatibleProfilesList(),createSpecs:createSpecsList(),customTokenLookup:currentCustomTokenLookup(),L:loc,lang:loc.key};};
 
 /* ------------------------------------------------------------------ render */
 interface Focus {id: string;s: number|null;e: number|null}
 function captureFocus(): Focus|null {const a=document.activeElement as HTMLInputElement|null;return a&&a.id&&$('view').contains(a)?{id:a.id,s:a.selectionStart,e:a.selectionEnd}:null;}
 function restoreFocus(f: Focus|null) {if(!f)return;const el=$<HTMLInputElement>(f.id);if(!el)return;el.focus({preventScroll:true});try{el.setSelectionRange(f.s,f.e);}catch{}}
+let lastDetailsScope='';
+function detailsScope(): string {return `${S.view}|${S.cid??''}|${S.view==='create'?(S.form.protocol??''):''}`;}
+function captureDetails(): Map<string,boolean> {
+  const m=new Map<string,boolean>();
+  for(const el of $('view').querySelectorAll<HTMLDetailsElement>('details[data-dkey]')){
+    const k=el.dataset.dkey;if(k)m.set(k,el.open);
+  }
+  return m;
+}
+function restoreDetails(saved: Map<string,boolean>) {
+  if(!saved.size)return;
+  for(const el of $('view').querySelectorAll<HTMLDetailsElement>('details[data-dkey]')){
+    const k=el.dataset.dkey;
+    if(!k||!saved.has(k))continue;
+    if(el.dataset.forceOpen==='1'&&el.open)continue;
+    el.open=saved.get(k)!;
+  }
+}
 let lastFooterKey='';
 function chrome() {
   const loc=L(),ch=loc.chrome,netLabel=ch.netLabel(activeNet.key);
@@ -520,7 +667,14 @@ function render() {
   const out=html`${store.persistent?'':html`<div class="notice bad">${L().app.noStorageBanner}</div>`}${body}`;
   // Periodic refreshes often produce identical markup: skip the DOM write so <details>, scroll and selection are left alone.
   const canWrite=!deferViewWrite();
-  if(out.s!==lastHtml&&canWrite){lastHtml=out.s;lastCanvasKey='';put($('view'),out);restoreFocus(focus);}
+  if(out.s!==lastHtml&&canWrite){
+    const curScope=detailsScope();
+    const savedDetails=curScope===lastDetailsScope?captureDetails():new Map<string,boolean>();
+    lastHtml=out.s;lastCanvasKey='';lastDetailsScope=curScope;
+    put($('view'),out);
+    restoreDetails(savedDetails);
+    restoreFocus(focus);
+  }
   if(canWrite&&S.view==='round'){
     const ck=shardCanvasKey(roundDetail);
     if(ck&&ck!==lastCanvasKey){lastCanvasKey=ck;paintShardCanvases($('view'),roundDetail,S.theme);}
@@ -536,9 +690,11 @@ const schedule=()=>{
   }
   if(lastWallet!==ctl.state.wallet){
     const had=!!lastWallet;lastWallet=ctl.state.wallet;balance=null;
+    for(const [k,v] of tokenLookupCache.entries())if(v.balance!=null)tokenLookupCache.set(k,{...v,balance:null});
     if(had&&!lastWallet&&!ctl.state.busy&&modalOpen()&&$('mTitle').dataset.modalKind==='confirm'){closeModal();toast(L().app.walletChangedCloseConfirm,'warn');}
     if(lastWallet?.key&&ctl.state.indexer)void syncWalletActivityIfNeeded();
     if(canSign(lastWallet))prefetchActiveWalletAssets();
+    if(lastWallet?.key)ensureCustomCreateTokenLookup(true);
   }
   // Button availability comes from controller state, not the next asynchronous IndexedDB snapshot.
   // Paint foreground busy transitions now; reconcile round data separately. Background checks never set busy.
@@ -556,22 +712,49 @@ function prefetchActiveWalletAssets() {
 }
 /* ------------------------------------------------------------------ navigation */
 const VIEWS=['explore','create','mine','round'];
+function roundIdForCid(cid: string): string|null {
+  const it=items.find(i=>i.r.cid===cid);
+  const raw=it?.r.v3?.roundId??(ctl?.state.discovered?.find(d=>d.cid===cid)?.protocolData as Record<string,unknown>|undefined)?.roundId;
+  if(raw==null)return null;
+  const s=String(raw).trim();
+  return /^[0-9]{1,20}$/.test(s)?s:null;
+}
+function resolveRoundRef(rawRef: string): Hex|null {
+  const s=rawRef.trim();
+  if(/^[0-9a-f]{64}$/i.test(s))return s.toLowerCase();
+  const m=/^#?([0-9]{1,20})$/.exec(s);
+  if(!m)return null;
+  const rid=m[1]!;
+  const localHit=items.find(i=>i.r.v3?.roundId!=null&&String(i.r.v3.roundId)===rid);
+  if(localHit)return localHit.r.cid;
+  const discHit=ctl?.state.discovered?.find(d=>String((d.protocolData as Record<string,unknown>|undefined)?.roundId??'')===rid);
+  if(discHit)return discHit.cid;
+  for(const ad of (ctl?.protocols??protocols)?.list()??[]){
+    const cid=ad.roundCidForId?.(rid,activeNet);
+    if(cid)return cid;
+  }
+  return null;
+}
 function route() {
   if(location.hash.startsWith('#join=')){const code=location.href;history.replaceState(null,'',location.pathname+'#/explore');S.view='explore';S.cid=null;S.shard=null;S.purchase=null;S.txLimit=20;previewRound=null;void ctl.watchRound(null);render();void onJoin(code);return;}
   if(location.hash==='#/protocol'){history.replaceState(null,'',location.pathname+'#/explore');S.view='explore';S.cid=null;render();openHelp();return;}
-  const m=/^#\/(\w+)(?:\/([0-9a-f]{64}))?$/.exec(location.hash);
-  const nextView=m&&VIEWS.includes(m[1])?m[1]:'explore',nextCid=m?.[2]??null;
+  const m=/^#\/(\w+)(?:\/([0-9a-f]{64}|[0-9]{1,20}))?$/i.exec(location.hash);
+  const nextView=m&&VIEWS.includes(m[1])?m[1]:'explore';
+  const nextCid=nextView==='round'&&m?.[2]?resolveRoundRef(m[2]):(m?.[2]&&/^[0-9a-f]{64}$/i.test(m[2])?m[2].toLowerCase():null);
   if(nextView!==S.view||nextCid!==S.cid){S.shard=null;S.purchase=null;S.detailTab='rules';S.txLimit=20;S.buyShard='auto';if(previewRound?.cid!==nextCid)previewRound=null;if(nextView==='round'&&nextCid){verify.delete(nextCid);initialSyncDone.delete(nextCid);}}
   S.view=nextView;S.cid=nextCid;if(S.view==='round'&&!S.cid)S.view='explore';
   if(S.view!=='round')previewRound=null;
   void ctl.watchRound(S.view==='round'&&shouldWatchRound(S.cid)?S.cid:null);
   if(S.view==='round'&&S.cid){touch(S.cid);prefetchActiveWalletAssets();void hydrateRoundPreview(S.cid);void autoVerify(S.cid);void resolveDrawHint(S.cid);void pollDrawProgress();}
+  if(S.view==='create')ensureCustomCreateTokenLookup();
   if(S.view==='mine')void syncWalletActivityIfNeeded();
   render();
 }
-function go(view: string,cid: string|null=null) {
+function go(view: string,cid: string|null=null,hintRoundId: bigint|string|number|null=null) {
   if(view==='round'&&cid){verify.delete(cid);initialSyncDone.delete(cid);}
-  const h=view==='round'&&cid?`#/round/${cid}`:`#/${view}`;
+  const hintStr=hintRoundId!=null&&/^[0-9]{1,20}$/.test(String(hintRoundId))?String(hintRoundId):null;
+  const seg=view==='round'&&cid?(hintStr??roundIdForCid(cid)??cid):null;
+  const h=view==='round'&&seg?`#/round/${seg}`:`#/${view}`;
   if(location.hash!==h)location.hash=h;else route();
   window.scrollTo?.(0,0);
 }
@@ -608,7 +791,11 @@ function verifyFor(cid: string|null): VerifyState|null {
 async function autoVerify(cid: string) {
   if(detailPolling||ctl.isSyncing?.(cid)||verify.get(cid)?.state==='checking'||verify.get(cid)?.state==='partial'||verifyFor(cid)||!ctl.state.rpc||ctl.state.busy)return;
   const it=items.find(i=>i.r.cid===cid);
-  if(it&&(it.r.terminal||it.r.intent||(!isLiveSync()&&initialSyncDone.has(cid))))return;
+  const needsTerminalHeal=!!it?.r.terminal&&it.r.protocol==='kaswin-v3'&&(
+    (it.r.terminal==='PAID'&&(!it.f.winnerKey||(!it.r.draw?.txid&&!(it.r.receipts?.some(t=>t.action==='DRAW')??false))))
+    ||!(it.r.receipts?.length)
+  );
+  if(it&&((it.r.terminal&&!needsTerminalHeal)||it.r.intent||(!isLiveSync()&&initialSyncDone.has(cid))))return;
   if(!it&&!/^[0-9a-f]{64}$/.test(cid))return;
   if(indexInitPending||(!it&&S.indexer.trim()&&conn.indexer===null&&!conn.indexerStale&&!indexWaitTimedOut))return;
   initialSyncDone.add(cid);
@@ -652,16 +839,27 @@ async function doVerify(cid: string,{quiet=true}: {quiet?: boolean}={}) {
 function saveCreateForm() {
   const f=S.form,raw=(f.registryAddr??'').trim().toLowerCase();
   const customAddr=raw&&raw!==activeNet.registry.address?f.registryAddr:undefined;
-  LS.set('form',{protocol:f.protocol,price:f.price,cap:f.cap,min:f.min,dur:f.dur,custom:f.custom,customUnit:f.customUnit??'m',registry:f.registry!==false,registryAddr:customAddr});
+  const execReward=(f.execReward??'').trim()?f.execReward:undefined;
+  const customAssetCid=(f.customAssetCid??'').trim()?f.customAssetCid:undefined;
+  LS.set('form',{
+    protocol:f.protocol,assetMode:f.assetMode??'kas',assetCid:f.assetCid,customAssetCid,
+    price:f.price,cap:f.cap,min:f.min,dur:f.dur,custom:f.custom,customUnit:f.customUnit??'m',
+    registry:f.registry!==false,registryAddr:customAddr,execReward,
+  });
 }
 function planText(p: Prepared): string {
   const adapter=p.profileId?ctl.protocols.get(p.profileId):null;
   const isParallel=adapter?.viewMeta?.(activeNet)?.shardModel==='parallel'||!!p.subAction;
-  const asset=adapter?.assetFor(activeNet);
-  const tokenUnit=asset&&asset.kind!=='KAS'?asset.symbol:undefined;
+  const spec=adapter?.createSpec?.(activeNet);
+  const supportsRegistry=spec?.supportsRegistry!==false;
+  const asset=p.asset??adapter?.resolveCreateAsset?.(p.op as unknown as Record<string,unknown>,activeNet)??adapter?.assetFor(activeNet);
+  const isToken=!!(asset&&asset.kind!=='KAS');
+  const tokenUnit=isToken?asset.symbol:undefined;
+  const effShardDep=isToken&&spec?.tokenAssetSpec?.shardDepositSompi!=null?spec.tokenAssetSpec.shardDepositSompi:spec?.shardDepositSompi;
+  const shardDeposit=effShardDep!=null?formatTkas(effShardDep):undefined;
   const fee=formatTkas(p.review.fee),n=p.targetCount,hasReg=p.review.outputs.some(o=>o.role==='REGISTRATION');
   const act=p.subAction??p.op.action;
-  return L().app.planAction(act,{qty:Number(p.op.quantity??0),n,fee,unit:UNIT,tokenUnit,hasReg,isParallel});
+  return L().app.planAction(act,{qty:Number(p.op.quantity??0),n,fee,unit:UNIT,tokenUnit,hasReg,supportsRegistry,shardDeposit,isParallel});
 }
 async function prepareAndConfirm(choice: Record<string,unknown>,cid: string|null) {
   const act=String(choice.action??''),A=L().app;
@@ -816,17 +1014,18 @@ async function onSend() {
     status=await ctl.signAndSend({signal:signAbort?.signal??null,onSigned:()=>{
       signed=true;if(slowTimer)clearTimeout(slowTimer);$('mFoot').hidden=true;
       submission={cid,action:p.op.action,txid};
-      lockModal(false);closeModal();go('round',cid);
+      lockModal(false);closeModal();go('round',cid,(p as unknown as {roundId?: bigint|string|number}).roundId??null);
     }});
   }
   catch(e) {
     if(slowTimer)clearTimeout(slowTimer);
     if(signAbort?.signal.aborted&&ctl.state.prepared)ctl.discardPrepared();
     if(submission?.cid===cid)submission={...submission,error:errText(e)};
-    lockModal(false);closeModal();toast(errText(e),signAbort?.signal.aborted?'warn':'bad');await refresh();return;
+    if(!signed){lockModal(false);closeModal();}
+    toast(errText(e),signAbort?.signal.aborted?'warn':'bad');await refresh();return;
   }
   if(slowTimer)clearTimeout(slowTimer);
-  lockModal(false);closeModal();
+  if(!signed){lockModal(false);closeModal();}
   if(status==='SUBMITTED'){
     buyShardConflicts.delete(cid);
     if(signerKey&&p.profileId)ctl.protocols.get(p.profileId)?.invalidateWalletCache?.(signerKey,fetch);
@@ -839,7 +1038,8 @@ async function onSend() {
   if(signerKey&&txid&&status!=='UNSENT'&&status!=='REJECTED')recordMyTx(signerKey,txid);
   if(creatorKey&&status!=='UNSENT'){const own=owners();own[cid]=creatorKey;LS.set('owners',own);}
   await refresh();
-  submission=null;render();
+  submission=null;
+  if(genesis&&status==='UNSENT'&&S.view==='round'&&S.cid===cid){go('create');}else render();
   const rejIntent=items.find(i=>i.r.cid===cid)?.r.intent;
   if(status==='REJECTED'&&!genesis&&classifyRejection(rejIntent).kind==='ROUND_INPUT'){
     if(buyMeta?.auto&&buyMeta.shardCid){
@@ -866,7 +1066,24 @@ async function onSend() {
     }
   }
   void refreshBalance(true);
-  if(status!=='UNSENT'&&status!=='REJECTED')void ctl.track(cid).then(async()=>{await refresh();void refreshBalance(true);},()=>{});
+  if(status!=='UNSENT'&&status!=='REJECTED'){
+    void (async()=>{
+      for(let attempt=0;attempt<16;attempt++){
+        await new Promise(r=>setTimeout(r,attempt===0?350:450));
+        if(!ctl.state.rpc)return;
+        const cur=items.find(i=>i.r.cid===cid);
+        if(!cur?.r.intent||!['SUBMITTED','UNKNOWN','PREPARED'].includes(cur.r.intent.status))return;
+        try{
+          const tr=await ctl.track(cid) as {accepted?: boolean;candidate?: boolean}|undefined;
+          if(tr?.accepted||tr?.candidate){
+            await refresh();
+            void refreshBalance(true);
+            return;
+          }
+        }catch{}
+      }
+    })();
+  }
 }
 async function onAction(a: string) {
   if(modalOpen())return;
@@ -992,18 +1209,35 @@ async function onCreate() {
   const loc=L(),specs=createSpecsList();
   const spec=specs.find(s=>s.protocolId===S.form.protocol)??specs[0]??null;
   const altSpec=specs.find(s=>s.supportedOnNet&&s.protocolId!==spec?.protocolId);
-  const altLabel=altSpec?(altSpec.layout==='parallel_fixed_shards'?loc.create.protoParallel(altSpec.name,altSpec.maxShards,altSpec.asset.symbol):loc.create.protoSequential(altSpec.name,UNIT)):UNIT;
-  const p=parseCreate(S.form,activeNet,loc,spec,altLabel);
+  const symOf=(s: ProtocolCreateSpec)=>s.asset.kind!=='KAS'?s.asset.symbol:UNIT;
+  const symCounts=new Map<string,number>();
+  for(const s of specs){const sym=symOf(s);symCounts.set(sym,(symCounts.get(sym)??0)+1);}
+  const altLabel=altSpec?loc.create.protoChoiceLabel(symOf(altSpec),altSpec.name,(symCounts.get(symOf(altSpec))??0)>1):null;
+  const p=parseCreate(S.form,activeNet,loc,spec,altLabel,currentCustomTokenLookup());
   if(!p.ok){toast(p.errors[0]!,'warn');return;}
   const w=ctl.state.wallet;
   if(!w||!canSign(w)){if(w)toast(loc.app.createNeedSigningToast,'warn');openWallet();return;}
   const proto=spec?ctl.protocols.getById(spec.protocolId):ctl.protocols.defaultForCreate();
-  await prepareAndConfirm({action:'GENESIS',profileId:proto?.profileId,registry:p.registry,settings:{ticketPrice:S.form.price.trim(),ticketCap:String(p.cap),minTickets:String(p.min),closeMinutes:String(p.mins)}},null);
+  const choice: Record<string,unknown>={
+    action:'GENESIS',
+    profileId:proto?.profileId,
+    registry:spec?.supportsRegistry===false?false:p.registry,
+    settings:{ticketPrice:S.form.price.trim(),ticketCap:String(p.cap),minTickets:String(p.min),closeMinutes:String(p.mins)},
+  };
+  if(p.assetCid)choice.assetCid=p.assetCid;
+  if(spec?.supportsExecReward&&p.execReward!=null)choice.execReward=p.execReward;
+  await prepareAndConfirm(choice,null);
 }
 async function onJoin(input: unknown) {
-  if(typeof input==='string'&&/^[0-9a-f]{64}$/i.test(input.trim())){
-    const id=input.trim().toLowerCase();
-    S.join='';touch(id);verify.delete(id);go('round',id);return;
+  if(typeof input==='string'){
+    const raw=input.trim();
+    const urlRound=/#\/round\/([0-9a-f]{64}|[0-9]{1,20})(?:[/?#]|$)/i.exec(raw);
+    const ref=urlRound?urlRound[1]!:raw;
+    const directCid=resolveRoundRef(ref);
+    if(directCid){
+      const ridMatch=/^#?([0-9]{1,20})$/.exec(ref.trim());
+      S.join='';touch(directCid);verify.delete(directCid);go('round',directCid,ridMatch?ridMatch[1]!:null);return;
+    }
   }
   try {
     const text=await parseShare(input),cid=await ctl.importText(text);
@@ -1067,9 +1301,48 @@ async function refreshBalance(force=false) {
 
 /* ------------------------------------------------------------------ connection / wallet dialogs */
 /** Node and service are connected independently, so one failing never reports the other as down. Both return the error (or null). */
+const nodeCapsCache=new Map<string,NodeIndexerFreeCaps>();
+let nodeCapsProbeInflight: string|null=null;
+function syncConnNodeCaps(url: string|null) {
+  const hit=url?nodeCapsCache.get(url)??null:null;
+  conn.nodeCovenantIndex=hit?hit.covenantIndex:null;
+  conn.nodeTxByAccepting=hit?hit.txByAccepting:null;
+}
+function refreshSettingsCapHints() {
+  if(!modalOpen()||$('mTitle').dataset.modalKind!=='settings')return;
+  const loc=L(),Dl=loc.dialogs;
+  const nodeHint=document.getElementById('sNodeHint');
+  if(nodeHint&&conn.node===true){
+    const suffix=conn.nodeCovenantIndex===true?` · ${Dl.nodeIndexerFreeYes}`:(conn.nodeCovenantIndex===false?` · ${Dl.nodeIndexerFreeNo}`:` · ${Dl.nodeIndexerFreeChecking}`);
+    nodeHint.textContent=`${Dl.nodeConnected(conn.nodeUrl??'')}${suffix}`;
+  }
+  const idxHint=document.getElementById('sIndexerHint');
+  if(idxHint&&conn.indexer!==true&&conn.indexer!==false&&conn.node===true){
+    idxHint.textContent=conn.nodeCovenantIndex===true?Dl.indexerUnconfiguredNodeOk:(conn.nodeCovenantIndex===false?Dl.indexerUnconfiguredNodeWarn:Dl.indexerUnconfigured);
+    idxHint.classList.toggle('warn-text',conn.nodeCovenantIndex===false);
+  }
+}
+function ensureNodeCapsProbed() {
+  const url=conn.node===true?conn.nodeUrl:null;
+  if(!url)return;
+  if(nodeCapsCache.has(url)){syncConnNodeCaps(url);refreshSettingsCapHints();return;}
+  if(nodeCapsProbeInflight===url)return;
+  nodeCapsProbeInflight=url;
+  void probeUrlIndexerFreeSupport(url,{net:activeNet,daa}).then(caps=>{
+    nodeCapsCache.set(url,caps);
+    if(conn.nodeUrl===url){syncConnNodeCaps(url);refreshSettingsCapHints();}
+  },()=>{
+    // Leave unknown on transient probe failure so user can still run explicit Test Connection.
+  }).finally(()=>{if(nodeCapsProbeInflight===url)nodeCapsProbeInflight=null;});
+}
 async function connectNodePart(list: string[]): Promise<unknown> {
-  try {await ctl.connectNode(list);conn.node=!!ctl.state.rpc;conn.nodeUrl=ctl.state.rpc?.url??null;return null;}
-  catch(e) {conn.node=!!ctl.state.rpc;conn.nodeUrl=ctl.state.rpc?.url??null;return e;}
+  try {
+    await ctl.connectNode(list);conn.node=!!ctl.state.rpc;conn.nodeUrl=ctl.state.rpc?.url??null;syncConnNodeCaps(conn.nodeUrl);
+    if(conn.node&&S.view==='round'&&S.cid){drawResolveState.delete(S.cid);void resolveDrawHint(S.cid,true);}
+    if(conn.node){ensureCustomCreateTokenLookup(true);resolveActiveRoundTokens();}
+    return null;
+  }
+  catch(e) {conn.node=!!ctl.state.rpc;conn.nodeUrl=ctl.state.rpc?.url??null;syncConnNodeCaps(conn.nodeUrl);return e;}
 }
 async function connectIndexerPart(base: string): Promise<unknown> {
   try{await ctl.checkIndexer(base);conn.indexer=base?true:null;conn.indexerUrl=base||null;conn.indexerStale=false;conn.discoveredSource=ctl.state.discoveredSource??null;return null;}
@@ -1091,7 +1364,7 @@ async function connectAuto() {
   const nodeTask=(async()=>{
     if(nodes.length)await connectNodePart(nodes);else conn.node=false;   // a stored value that no longer validates counts as a failed node, not a crash
     chrome();await refresh();void refreshBalance(true);
-    if(S.view==='round'&&S.cid&&items.some(i=>i.r.cid===S.cid))void autoVerify(S.cid);
+    if(S.view==='round'&&S.cid&&(items.some(i=>i.r.cid===S.cid)||!S.indexer.trim()))void autoVerify(S.cid);
   })();
   const indexTask=(async()=>{
     try{
@@ -1120,8 +1393,14 @@ function openHelp() {
 function openSettings() {
   const loc=L(),Dl=loc.dialogs;
   settingsOpened={nodes:S.nodes,indexer:S.indexer};   // what this dialog was opened with: only fields the user actually edits are saved
+  syncConnNodeCaps(conn.nodeUrl??null);
   modal(Dl.settingsTitle,settingsBody(ctxt()),html`<button class="btn" data-act="closeModal">${loc.common.close}</button>`,{kind:'settings'});
   $<HTMLInputElement>('sFile').onchange=ev=>{const el=ev.target as HTMLInputElement;void onImportFile(el.files?.[0]);el.value='';};
+  const adv=document.querySelector('#mBody details.adv-details') as HTMLDetailsElement|null;
+  if(adv){
+    if(adv.open)ensureNodeCapsProbed();
+    adv.addEventListener('toggle',()=>{if(adv.open)ensureNodeCapsProbed();});
+  }
 }
 function openWallet() {
   const loc=L(),x=ctxt(),w=x.wallet;
@@ -1222,21 +1501,35 @@ async function onTestConn() {
   const probe=$('sProbe');if(!probe)return;
   put(probe,html`<div class="notice">${A.testingConn}</div>`);
   const parts: Raw[]=[];
+  let testedNodeCaps: NodeIndexerFreeCaps|null=null;
   try {
     const urls=parseNodeList($<HTMLTextAreaElement>('sNodes').value,defaultNode);
     const t0=Date.now();
     const rpc=await connectNetwork(urls,activeNet);
     try {
       const d=await rpc.currentDaa();
-      const ok=A.probeNodeOk(rpc.url??urls[0]!,loc.chrome.netLabel(activeNet.key),String(d),Date.now()-t0);
+      const testedUrl=rpc.url??urls[0]!;
+      const ok=A.probeNodeOk(testedUrl,loc.chrome.netLabel(activeNet.key),String(d),Date.now()-t0);
       parts.push(html`<div class="notice ok">${ok.before}<b>${ok.bold}</b>${ok.after}</div>`);
+      testedNodeCaps=await probeNodeIndexerFreeSupport(rpc,{daa:d});
+      nodeCapsCache.set(testedUrl,testedNodeCaps);
+      if(conn.nodeUrl===testedUrl){syncConnNodeCaps(testedUrl);refreshSettingsCapHints();}
+      if(testedNodeCaps.covenantIndex){
+        parts.push(html`<div class="notice ok">${testedNodeCaps.txByAccepting?A.probeIndexerFreeFull:A.probeIndexerFreePartial}</div>`);
+      }else{
+        parts.push(html`<div class="notice warn">${A.probeIndexerFreeNo}</div>`);
+      }
     } finally {rpc.close?.();}
   } catch(e) {
     parts.push(html`<div class="notice warn">${A.probeNodeWarn(errText(e))}</div>`);
   }
   try {
     const raw=$<HTMLInputElement>('sIndexer').value.trim();
-    if(!raw)parts.push(html`<div class="notice">${A.probeIndexerNone}</div>`);
+    if(!raw){
+      if(testedNodeCaps?.covenantIndex)parts.push(html`<div class="notice ok">${A.probeIndexerNoneOk}</div>`);
+      else if(testedNodeCaps&&!testedNodeCaps.covenantIndex)parts.push(html`<div class="notice warn">${A.probeIndexerNoneWarn}</div>`);
+      else parts.push(html`<div class="notice">${A.probeIndexerNone}</div>`);
+    }
     else {
       const baseUrl=indexerBase(raw),client=createIndexerClient({baseUrl,networkId:activeNet.networkId,genesisHash:activeNet.genesis,profileId:primaryProfileId,profileIds:ctl.protocols.profileIds()}),info=await client.info();
       const cnt=info.roundsCount??(await client.rounds({limit:100})).rounds.length;
@@ -1278,6 +1571,8 @@ async function onApplyConn() {
   chrome();await refresh();void refreshBalance(true);
   if(modalOpen()&&$('mTitle').dataset.modalKind==='settings'){
     openSettings();
+    const adv=document.querySelector('#mBody details.adv-details') as HTMLDetailsElement|null;
+    if(adv){adv.open=true;ensureNodeCapsProbed();}
     if(problems.length){
       $<HTMLTextAreaElement>('sNodes').value=nodesText;$<HTMLInputElement>('sIndexer').value=indexText;inlineError('sErr',problems.join(' '));
     } else toast(A.savedConnToast);
@@ -1343,6 +1638,8 @@ const switchLanguage=()=>{
     if(url.searchParams.has('lang')){url.searchParams.delete('lang');history.replaceState(null,'',url.href);}
   }catch{}
   applyShellLocale();
+  itemCache.clear();
+  rebuild();
   chrome();
   render();
   if(modalOpen()){
@@ -1362,8 +1659,7 @@ const switchTheme=()=>{
 const ACT: Record<string,()=>unknown>={
   closeModal:()=>closeModal(),create:onCreate,join:()=>onJoin(S.join),send:onSend,connectWallet:onConnectWallet,disconnect:onDisconnect,
   applyConn:onApplyConn,testConn:onTestConn,resetConn:onResetConn,switchNet:switchNetwork,switchLang:switchLanguage,switchTheme,openHelp,exportAll:onExportAll,refreshIndex:onRefreshIndex,moreIndex:onMoreIndex,
-  toggleSearch:()=>{const open=!(S.searchOpen||!!S.query);S.searchOpen=open;if(!open)S.query='';render();if(open)setTimeout(()=>$('q')?.focus(),0);},
-  syncNow:()=>{closeModal();void doVerify(CID(),{quiet:false});},toggleStar:()=>toggleStar(CID()),checkPending:onCheckPending,batchPayout:()=>runBatchSettlement('payout'),batchRefund:()=>runBatchSettlement('refund'),
+  syncNow:()=>{closeModal();const cid=CID();drawResolveState.delete(cid);void doVerify(cid,{quiet:false}).finally(()=>{if(S.view==='round'&&S.cid===cid)void resolveDrawHint(cid,true);});},toggleStar:()=>toggleStar(CID()),checkPending:onCheckPending,batchPayout:()=>runBatchSettlement('payout'),batchRefund:()=>runBatchSettlement('refund'),
   moreRound:()=>openRoundTools(CID()),verify:toggleLiveSync,
   track:()=>run(()=>ctl.track(CID())),recover:()=>run(()=>ctl.track(CID(),{recover:true}),{ok:L().app.sendDoneToast}),
   discard:()=>onDiscard(false),discardForce:()=>onDiscard(true),pickFile:()=>$<HTMLInputElement>('sFile').click(),
@@ -1380,7 +1676,9 @@ const ACT: Record<string,()=>unknown>={
   },
 };
 function onClick(ev: Event) {
-  const t=(ev.target as Element).closest<HTMLElement>('[data-go2],[data-open],[data-indexed],[data-act],[data-proto-act],[data-fix],[data-filter],[data-sort],[data-proto],[data-dur],[data-durunit],[data-qty],[data-wtab],[data-connect],[data-dtab],[data-shard],[data-purchase],[data-pixelmode],[data-moretx]');
+  const dvSummary=(ev.target as Element).closest<HTMLElement>('details[data-dkey="draw-verify"] > summary');
+  if(dvSummary&&S.view==='round'&&S.cid){void resolveDrawHint(S.cid,true);}
+  const t=(ev.target as Element).closest<HTMLElement>('[data-go2],[data-open],[data-indexed],[data-act],[data-proto-act],[data-fix],[data-filter],[data-sort],[data-proto],[data-asset-mode],[data-dur],[data-durunit],[data-qty],[data-wtab],[data-connect],[data-dtab],[data-shard],[data-purchase],[data-pixelmode],[data-moretx]');
   if(!t)return;const d=t.dataset;
   if(d.protoAct){void prepareAndConfirm({action:d.protoAct,shardCid:d.shardCid??null,recIdx:d.recIdx!=null?Number(d.recIdx):null},S.cid);return;}
   if(d.go2)return go(d.go2);
@@ -1389,6 +1687,11 @@ function onClick(ev: Event) {
   if(d.filter){S.filter=d.filter;return render();}
   if(d.sort){S.sort=d.sort;return render();}
   if(d.proto&&ctl.protocols.getById(d.proto)){S.form.protocol=d.proto;saveCreateForm();return render();}
+  if(d.assetMode==='kas'||d.assetMode==='known'||d.assetMode==='custom'){
+    S.form.assetMode=d.assetMode;
+    if(d.assetMode==='known'&&d.assetCid)S.form.assetCid=d.assetCid.toLowerCase();
+    saveCreateForm();if(d.assetMode==='custom')ensureCustomCreateTokenLookup();return render();
+  }
   if(d.dur){S.form.dur=d.dur;saveCreateForm();return render();}
   const du=d.durunit;
   if(du==='m'||du==='h'||du==='d'){S.form.customUnit=du;saveCreateForm();return render();}
@@ -1411,11 +1714,11 @@ function onClick(ev: Event) {
 }
 function onInput(ev: Event) {
   const el=ev.target as HTMLInputElement,id=el.id,v=el.value;
-  if(id==='q'){S.query=v;return render();}
   if(id==='joinText'){S.join=v;return;}
   if(id==='cReg'){S.form.registry=el.checked;saveCreateForm();return render();}
   if(id==='cRegAddr'){S.form.registryAddr=v;saveCreateForm();return render();}
-  const key=({cPrice:'price',cCap:'cap',cMin:'min',cCustom:'custom'} as Record<string,'price'|'cap'|'min'|'custom'|undefined>)[id];
+  if(id==='cAssetCid'){S.form.customAssetCid=v;saveCreateForm();ensureCustomCreateTokenLookup();return render();}
+  const key=({cPrice:'price',cCap:'cap',cMin:'min',cCustom:'custom',cExecReward:'execReward'} as Record<string,'price'|'cap'|'min'|'custom'|'execReward'|undefined>)[id];
   if(key){S.form[key]=v;saveCreateForm();return render();}
   if(id==='buyShardSelect'){S.buyShard=v||'auto';return render();}
   if(id==='qty'){
@@ -1550,8 +1853,8 @@ async function runDetailSync({allowIndexer=false,preferRest=false,skipIndexer=fa
           void ctl.watchRound(shouldWatchRound(targetCid)?targetCid:null);
         }
       }else if(cur.r.intent&&ctl.state.rpc&&!ctl.state.prepared&&['SUBMITTED','UNKNOWN','PREPARED'].includes(cur.r.intent.status)&&adapterOf(cur.r)?.viewMeta?.(activeNet)?.shardModel==='parallel'){
-        const tr=await ctl.track(targetCid) as {accepted?: boolean}|undefined;
-        if(tr?.accepted){
+        const tr=await ctl.track(targetCid) as {accepted?: boolean;candidate?: boolean}|undefined;
+        if(tr?.accepted||tr?.candidate){
           await refresh();
           const after=items.find(i=>i.r.cid===targetCid);
           if(after&&isNodeVerified(after.r))verify.set(targetCid,{state:'ok',at:Date.now(),fp:fpOf(after.r)});
@@ -1636,10 +1939,12 @@ function installPwaManifest() {
 
 async function main() {
   installPwaManifest();
-  protocols=buildProtocolRegistryFromBundles(protocolBundles,{defaultCreateProfileId,defaultUiCreateId});
+  const inflatedBundles=await inflateProtocolBundles(protocolBundles);
+  protocols=buildProtocolRegistryFromBundles(inflatedBundles,{defaultCreateProfileId,defaultUiCreateId});
+  hydrateSavedTokenMetadata();
   const defaultAdapter=protocols.defaultForCreate();
   primaryProfileId=defaultAdapter.profileId;
-  if(primaryProfileId!==TN10_PROFILE_ID)throw new Error('PROFILE_ID');
+  if(primaryProfileId!==defaultCreateProfileId)throw new Error('PROFILE_ID');
   const initSpecs=protocols.createSpecs(activeNet);
   const curProto=S.form.protocol?protocols.getById(S.form.protocol):null;
   if(!curProto||(curProto.supportsNetwork&&!curProto.supportsNetwork(activeNet))){
@@ -1669,7 +1974,7 @@ async function main() {
       if(slow)void refreshBalance();
     } catch(e){ctl.log('warn',`后台刷新未完成：${errCode(e)}；稍后重试`);}
     finally{polling=false;}
-  },2500);
+  },1500);
 }
 main().catch(e=>{
   const A=L().app;

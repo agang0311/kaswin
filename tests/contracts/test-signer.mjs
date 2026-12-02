@@ -7,6 +7,10 @@ import {pubkeyToAddress,spkToAddress} from '../../scripts/wallet/address.mjs';
 import {p2pk} from '../../scripts/core/lib/covenant-id.js';
 import {REGISTRATION_SOMPI} from '../../scripts/core/lib/registry.js';
 import {TN10} from '../../scripts/chain/tn10.mjs';
+import {pushBytes,blake2b256} from '../../scripts/core.mjs';
+import {decodeKcc20State,extractKcc20Suffix} from '../../scripts/protocols/kusdt-v2/codec.mjs';
+import {KCC20_PREFIX_HEX,KCC20_OWNER_SCHEME} from '../../scripts/protocols/kusdt-v2/constants.mjs';
+import {spliceScriptSignature} from '../../scripts/wallet/wallet.mjs';
 import {hex,unhex,check} from './state.mjs';
 const SECP256K1_N=0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const POOL_DOMAIN=Buffer.from('KASWIN_TN10_BUYER_POOL_V1','ascii');
@@ -78,7 +82,42 @@ export async function openDerivedBuyerPool(baseRole,count,networkId) {
   return {baseRole,...pool};
  }finally{secret.fill(0);}
 }
-export async function openTestSigner(role,networkId) {
+// Only canonical Argent leader P2PK witnesses are accepted. The offset comes from
+// parsing the pushes, never from a caller-supplied signatureOffsets array.
+export function leaderSignatureOffset(script,utxo,key,allowedCids) {
+ check(typeof script==='string'&&/^(?:[0-9a-f]{2})+$/.test(script),'SIGNER_SCRIPT_WITNESS');
+ check(allowedCids.has(utxo.covenantId),'SIGNER_COVENANT_SCOPE');
+ const bytes=unhex(script); let pos=0;
+ const push=()=>{
+  const start=pos;check(pos<bytes.length,'SIGNER_SCRIPT_WITNESS');
+  const op=bytes[pos++];let n;
+  if(op<=75)n=op;
+  else if(op===0x4c){check(pos<bytes.length,'SIGNER_SCRIPT_WITNESS');n=bytes[pos++];}
+  else if(op===0x4d){check(pos+2<=bytes.length,'SIGNER_SCRIPT_WITNESS');n=bytes[pos]+256*bytes[pos+1];pos+=2;}
+  else throw new Error('SIGNER_SCRIPT_WITNESS');
+  const offset=pos;check(pos+n<=bytes.length,'SIGNER_SCRIPT_WITNESS');
+  const data=bytes.slice(pos,pos+n);pos+=n;
+  check(hex(pushBytes(data))===hex(bytes.slice(start,pos)),'SIGNER_SCRIPT_WITNESS');
+  return {data,offset};
+ };
+ const cols=Array.from({length:6},push),arg=push(),tag=push(),redeem=push();
+ check(pos===bytes.length&&hex(tag.data)==='79c71c23','SIGNER_SCRIPT_LEADER');
+ const count=cols[0].data.length/8;
+ check(Number.isInteger(count)&&count>=1&&count<=3&&cols[1].data.length===32*count&&
+  cols[2].data.length===count&&cols[3].data.length===count&&cols[4].data.length===32*count&&cols[5].data.length===32*count,'SIGNER_SCRIPT_COLUMNS');
+ check(arg.data.length===66&&arg.data[0]===0&&hex(arg.data.slice(1))==='00'.repeat(65),'SIGNER_SCRIPT_SLOT');
+ const r=redeem.data;
+ check(hex(r.slice(0,34))===KCC20_PREFIX_HEX,'SIGNER_SCRIPT_TEMPLATE');
+ extractKcc20Suffix(r);
+ const state=decodeKcc20State(r.slice(34,146));
+ check(state.owner===key&&state.ownerScheme===KCC20_OWNER_SCHEME.P2PK_SCHNORR&&state.amount>=0n,'SIGNER_SCRIPT_OWNER');
+ check(utxo.spk.version===0&&utxo.spk.script==='aa20'+hex(blake2b256(r))+'87','SIGNER_SCRIPT_SPK');
+ return arg.offset+1;
+}
+
+export async function openTestSigner(role,networkId,{allowedKcc20CovenantIds=[]}={}) {
+ check(Array.isArray(allowedKcc20CovenantIds)&&allowedKcc20CovenantIds.every(x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x)),'SIGNER_COVENANT_CONFIG');
+ const allowedCids=new Set(allowedKcc20CovenantIds);
  const {address,key,secret}=await loadWalletSecret(role,networkId);
  let closed=false;
  return {address,key,spk:p2pk(key),close(){secret.fill(0);closed=true;},async sign(draft){
@@ -91,11 +130,28 @@ export async function openTestSigner(role,networkId) {
    }
    check(draft.inputUtxos.reduce((n,u)=>n+u.value,0n)-draft.transaction.outputs.reduce((n,o)=>n+o.value,0n)===draft.fee,'SIGNER_CONSERVATION');
    const utxos=draft.inputUtxos.map(u=>({value:u.value,spk:u.spk}));
+   const scripts=draft.scriptInputs??[], seen=new Set(draft.authorizedInputIndices);
+   check(Array.isArray(scripts)&&seen.size===draft.authorizedInputIndices.length,'SIGNER_INPUT_SCOPE');
+   const scriptPlans=scripts.map(si=>{
+    const i=si?.inputIndex;
+    check(Number.isSafeInteger(i)&&i>=0&&i<draft.transaction.inputs.length&&!seen.has(i),'SIGNER_INPUT_SCOPE');seen.add(i);
+    check(draft.transaction.inputs[i].signatureScript===si.prebuiltSignatureScript,'SIGNER_ALREADY_SIGNED');
+    const offset=leaderSignatureOffset(si.prebuiltSignatureScript,draft.inputUtxos[i],key,allowedCids);
+    const hash=schnorrSighash(draft.transaction,utxos,i);
+    if(si.expectedSighash)check(si.expectedSighash===hex(hash),'SCRIPT_SIGHASH_MISMATCH');
+    return {i,offset,hash,prebuilt:si.prebuiltSignatureScript};
+   });
    for(const i of draft.authorizedInputIndices) {
-     check(draft.inputUtxos[i].spk.script===p2pk(key).script&&!draft.inputUtxos[i].covenantId,'SIGNER_INPUT_SCOPE');
+     check(Number.isSafeInteger(i)&&i>=0&&i<draft.transaction.inputs.length,'SIGNER_INPUT_SCOPE');
+     check(draft.inputUtxos[i].spk.version===0&&draft.inputUtxos[i].spk.script===p2pk(key).script&&!draft.inputUtxos[i].covenantId,'SIGNER_INPUT_SCOPE');
      const hash=schnorrSighash(draft.transaction,utxos,i),sig=schnorrSign(secret,hash,randomBytes(32));
      check(await schnorrVerify(unhex(key),hash,sig),'LOCAL_SIGNATURE_CHECK');
      draft.transaction.inputs[i].signatureScript='41'+hex(sig)+'01';
+   }
+   for(const plan of scriptPlans) {
+     const sig=schnorrSign(secret,plan.hash,randomBytes(32));
+     check(await schnorrVerify(unhex(key),plan.hash,sig),'LOCAL_SIGNATURE_CHECK');
+     draft.transaction.inputs[plan.i].signatureScript=spliceScriptSignature(plan.prebuilt,[plan.offset],hex(sig)+'01');
    }
  }};
 }

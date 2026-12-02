@@ -5,10 +5,38 @@ import type {Locale, LocaleKey} from '../ui/locales/index.ts';
 export type Hex = string;
 export type Tone = 'mint' | 'violet' | 'amber' | 'gold' | 'muted';
 export type AssetKind = 'KAS' | 'KCC20';
-export type AssetDeltaRole = 'NET' | 'REFUNDABLE_DEPOSIT' | 'CARRIER' | 'FEE';
+export type AssetDeltaRole = 'NET' | 'REFUNDABLE_DEPOSIT' | 'COLLECT_RESERVE' | 'CARRIER' | 'FEE';
 export interface AssetDescriptor {kind: AssetKind; symbol: string; decimals: number; tokenCovenantId: Hex | null}
 export interface AssetDelta {asset: AssetDescriptor; amount: bigint; role: AssetDeltaRole}
 export interface SettlementProgress {done: number; total: number; labelKey?: string}
+
+export interface TokenMetadataView {
+  cid: Hex;
+  status: 'loading' | 'resolved';
+  symbol?: string;
+  name?: string;
+  decimals?: number;
+  verified?: boolean;
+  existsOnChain?: boolean;
+  source?: string;
+  balance?: bigint | null;
+}
+
+export interface KnownTokenAssetOption {
+  assetCid: Hex;
+  symbol: string;
+  decimals: number;
+  network?: string;
+}
+export interface TokenAssetCreateSpec {
+  priceMin: bigint;
+  priceMax: bigint | null;
+  shardDepositSompi: bigint;
+  defaultExecReward: bigint;
+  maxExecReward: bigint | null;
+  defaultDecimals: number;
+  forbiddenAssetCids?: readonly Hex[];
+}
 
 export interface ProtocolCreateSpec {
   protocolId: string;
@@ -28,8 +56,16 @@ export interface ProtocolCreateSpec {
   shardSize: number;
   maxShards: number;
   creatorDepositSompi: bigint;
+  shardDepositSompi?: bigint;
   minCloseMinutes: number;
   maxCloseMinutes: number;
+  supportsRegistry?: boolean;
+  supportsExecReward?: boolean;
+  defaultExecReward?: bigint;
+  maxExecReward?: bigint;
+  knownAssets?: readonly KnownTokenAssetOption[];
+  supportsCustomTokenAsset?: boolean;
+  tokenAssetSpec?: TokenAssetCreateSpec | null;
 }
 
 export interface ProtocolViewMeta {
@@ -37,6 +73,7 @@ export interface ProtocolViewMeta {
   profileId: Hex;
   displayName: string;
   shardModel: 'sequential' | 'parallel';
+  shardSize?: number;
   maxShards: number;
   supportsBatchSettlement: boolean;
   supportsIntentResend: boolean;
@@ -68,6 +105,8 @@ export interface ShardClaimItem {
 export interface ShardSettlementGroup {
   shardId: Hex;
   mode: 'payout' | 'refund';
+  amount?: bigint;
+  execWaitDaa?: bigint;
   selfPayoutOp?: {action: string; shardCid: Hex} | null;
   execPayoutOp?: {action: string; shardCid: Hex} | null;
   claims?: ShardClaimItem[];
@@ -78,9 +117,18 @@ export interface ShardSettlementModel {
   execRewardFormatted?: string;
   groups: ShardSettlementGroup[];
 }
+export interface CloseFlowModel {
+  stage: 'empty_close' | 'start_collect' | 'collect_batch';
+  openedShards: number;
+  collectedShards: number;
+  nextBatchShards: number;
+  totalSteps: number;
+  currentStep: number;
+}
 export interface RoundInteractiveModel {
   buyShardSelector?: BuyShardSelectorModel | null;
   shardSettlement?: ShardSettlementModel | null;
+  closeFlow?: CloseFlowModel | null;
 }
 
 export interface ProtocolSummary {
@@ -92,6 +140,7 @@ export interface ProtocolAdapterLike {
   id: string; name: string; profileId: Hex; profile?: unknown;
   supportedNetworks?: readonly string[];
   supportsNetwork?(net?: NetInfo | null): boolean;
+  roundCidForId?(roundId: string | number | bigint, net?: NetInfo | null): Hex | null;
   displayName?(net?: NetInfo | null): string;
   capabilities: {
     canCreate: boolean;
@@ -104,6 +153,11 @@ export interface ProtocolAdapterLike {
     freeActions?: readonly string[];
   };
   assetFor(net?: NetInfo | null): AssetDescriptor;
+  assetForRound?(round: Round, net?: NetInfo | null): AssetDescriptor;
+  resolveCreateAsset?(choice: Record<string, unknown>, net?: NetInfo | null): AssetDescriptor;
+  registerTokenMetadata?(assetCid: Hex, meta: Record<string, unknown>): void;
+  resolveTokenMetadata?(assetCid: Hex, opts?: {rpc?: unknown; net?: NetInfo | null}): Promise<Record<string, unknown> | null>;
+  discoverWalletTokenBalance?(assetCid: Hex, opts?: {rpc?: unknown; indexer?: unknown; ownerPk: Hex; net?: NetInfo | null}): Promise<{balance: bigint; cellCount: number; source: string | null}>;
   matchesRound?(round: unknown): boolean;
   viewMeta?(net?: NetInfo | null): ProtocolViewMeta;
   createSpec?(net?: NetInfo | null): ProtocolCreateSpec;
@@ -116,7 +170,7 @@ export interface ProtocolAdapterLike {
   uiActions?(round: Round, daa?: bigint | null): Record<string, ActionState>;
   shardCatalog?(round: Round, walletKey?: string | null): ShardView[] | null;
   holdingsOf?(round: Round, facts: Facts, shards: ShardView[] | null, walletKey: string | null): Holdings | null;
-  interactiveModel?(round: Round, opts?: {isWinner?: boolean}): RoundInteractiveModel | null;
+  interactiveModel?(round: Round, opts?: {isWinner?: boolean; currentDaa?: bigint | null; net?: NetInfo | null}): RoundInteractiveModel | null;
   matchBuyReceipt?(sh: ShardView, rec: ShardRecordView, round: Round, shards: ShardView[] | null): Receipt | null;
   matchRefundReceipt?(sh: ShardView, rec: ShardRecordView, round: Round, shards: ShardView[] | null): Receipt | null;
   shardRefundReceipts?(sh: ShardView, round: Round, shards: ShardView[] | null): Receipt[];
@@ -152,9 +206,9 @@ export interface ManagerUtxo {value: bigint; outpoint: Outpoint; utxoDaa: bigint
 export interface FrozenUtxo {value: bigint; redeemScript: Uint8Array}
 export interface Settings {ticketPrice: bigint; ticketCap: number; minTickets: number; closeEligibleDaa: bigint}
 export interface DrawVerificationProof {
-  scheme: 'rolling-v1' | 'kusdt-v2';
-  seedDomain: string;
-  sampleDomain: string;
+  scheme: 'rolling-v1' | 'kusdt-v2' | 'kaswin-v3';
+  seedDomain?: string;
+  sampleDomain?: string;
   cid: Hex;
   sealedTxid: Hex;
   sealedIndex: number;
@@ -164,8 +218,9 @@ export interface DrawVerificationProof {
   targetBlockDaa: string;
   parentBlockDaa: string;
   sequenceCommitment: Hex;
-  seed: Hex;
-  digest: Hex;
+  seed?: Hex;
+  digest?: Hex;
+  sampleHex14?: string;
   sample: string;
   totalTickets: number;
   winningTicket: number;
@@ -178,6 +233,7 @@ export interface Round {
   cid: Hex; protocol?: string; protocolId?: string; profileId?: Hex; source: string; terminal: string | null; halted: string | null; intent: Intent | null;
   manager: ManagerUtxo | null; frozen: FrozenUtxo[]; receipts: Receipt[]; pending: unknown[]; fees: bigint;
   origin: Outpoint | null; accepting?: Hex | null; settings: Settings; bought: number; step: number; history?: RoundHistory | null; draw?: DrawResult | null;
+  v3?: {kaswinCid?: Hex; roundId?: bigint | string | number} | null;
   indexer?: {prunedAtNode?: boolean; base?: string; revision?: string; headTxid?: string; acceptingBlock?: string; checkedAt?: number} | null;
 }
 export interface Facts {
@@ -236,13 +292,19 @@ export interface DiscoveryCacheLike {
   write(snapshot: DiscoveryCacheSnapshot): void;
 }
 export interface IndexerProfileEntry {protocolId: string; profileId: Hex}
-export interface Conn {node?: boolean | null; nodeUrl?: string | null; indexer?: boolean|null; indexerUrl?: string|null; indexerStale?: boolean; discoveredSource?: 'indexer'|'rest'|'cache'|null; indexerProfiles?: IndexerProfileEntry[] | null}
+export interface Conn {node?: boolean | null; nodeUrl?: string | null; nodeCovenantIndex?: boolean | null; nodeTxByAccepting?: boolean | null; indexer?: boolean|null; indexerUrl?: string|null; indexerStale?: boolean; discoveredSource?: 'indexer'|'rest'|'node'|'cache'|null; indexerProfiles?: IndexerProfileEntry[] | null}
 export interface Gate {ok: boolean; reason?: string; fix?: string}
 export interface Explorer {tx(id: Hex): string; addr(a: string): string; block?(hash: Hex): string; addrOfKey(k: Hex | null): string | null; addrOfScript(s: string): string}
 export interface LogLine {at: number; kind: string; text: string}
 /** `fp` binds a result to the node and round state it was obtained for; a different state or node makes it stale (see app.ts verifyFor). */
 export interface VerifyState {state: 'checking' | 'ok' | 'partial' | 'bad'; at?: number; code?: string; fp?: string}
-export interface CreateForm {protocol?: string; price: string; cap: string; min: string; dur: string; custom: string; customUnit?: 'm' | 'h' | 'd'; registry?: boolean; registryAddr?: string}
+export interface CreateForm {
+  protocol?: string;
+  assetMode?: 'kas' | 'known' | 'custom';
+  assetCid?: string;
+  customAssetCid?: string;
+  price: string; cap: string; min: string; dur: string; custom: string; customUnit?: 'm' | 'h' | 'd'; registry?: boolean; registryAddr?: string; execReward?: string;
+}
 export interface UiState {
   view: string; cid: string | null; filter: string; sort: string; query: string; qty: string; join: string; wtab: string; theme: string;
   shard?: number | null; purchase?: number | null; pixelMode?: boolean; liveSync?: boolean; detailTab?: 'rules' | 'map' | 'txs'; txLimit?: number; buyShard?: string; searchOpen?: boolean;
@@ -278,6 +340,7 @@ export interface Ctx {
   supportedProfiles?: Set<string>;
   compatibleProfiles?: CompatibleProfile[];
   createSpecs?: ProtocolCreateSpec[];
+  customTokenLookup?: TokenMetadataView | null;
   L?: Locale;
   lang?: LocaleKey;
 }
@@ -287,7 +350,7 @@ export interface ReviewOutput {
   rollover?: boolean; note?: string; tokenAmount?: bigint; tokenSymbol?: string; tokenDecimals?: number;
 }
 export interface Prepared {
-  op: {action: string; quantity?: number}; subAction?: string; profileId?: Hex;
+  op: {action: string; quantity?: number; assetCid?: Hex}; subAction?: string; profileId?: Hex; asset?: AssetDescriptor;
   review: {txid: Hex; fee: bigint; assetDeltas?: AssetDelta[]; inputs: ReviewInput[]; outputs: ReviewOutput[]};
   fee: bigint | number; feerate: string | number | bigint; mass: {computeMass: unknown; transientMass: unknown; storageMass: unknown}; targetCount: number; cid: Hex;
 }
@@ -303,7 +366,7 @@ export interface LastSyncedInfo {
 export interface CtlState {
   rpc: RpcLike | null;
   wallet: WalletView | null; prepared: Prepared | null; busy: boolean; busyLabel: string | null; logs: LogLine[];
-  indexer: unknown|null; indexerInfo: {stale?: boolean; profiles?: IndexerProfileEntry[]}|null; indexerCursor: string|null; discovered: DiscoveredRound[]; discoveredSource?: 'indexer'|'rest'|'cache'|null; discoveredCachedAt?: number|null;
+  indexer: unknown|null; indexerInfo: {stale?: boolean; profiles?: IndexerProfileEntry[]}|null; indexerCursor: string|null; discovered: DiscoveredRound[]; discoveredSource?: 'indexer'|'rest'|'node'|'cache'|null; discoveredCachedAt?: number|null;
   watchedAddress?: string|null; watchedAddresses?: string[]; lastSynced?: LastSyncedInfo|null;
 }
 export interface Controller {

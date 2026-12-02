@@ -308,3 +308,14 @@ test('createIndexerClient validates optional info().profiles and round protocolI
   });
   await assert.rejects(() => badProfilesClient.info(), /INDEXER_RESPONSE_INVALID/);
 });
+
+test('KCI KCC20 assetCid is normalized and malformed asset IDs are rejected', async () => {
+  const assetCid='ab'.repeat(32);
+  const responseFor=asset=>new Response(JSON.stringify({schema:1,network:TN10_NETWORK_ID,genesisHash:TN10_GENESIS,profileId:TN10_PROFILE_ID,stale:false,rounds:[{cid:'cd'.repeat(32),protocolId:'kaswin-v3',asset}]}),{status:200});
+  let asset={kind:'KCC20',symbol:'KCC20',decimals:6,assetCid};
+  const client=createIndexerClient({baseUrl:'https://indexer.example/tn10',fetchImpl:async()=>responseFor(asset)});
+  const result=await client.rounds({protocol:'kaswin-v3'});
+  assert.equal(result.rounds[0].asset.tokenCovenantId,assetCid);
+  asset={kind:'KCC20',symbol:'KCC20',decimals:6,assetCid:'invalid'};
+  await assert.rejects(()=>client.rounds({protocol:'kaswin-v3'}),/INDEXER_RESPONSE_INVALID/);
+});

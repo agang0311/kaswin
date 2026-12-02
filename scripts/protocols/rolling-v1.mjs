@@ -128,6 +128,8 @@ export function createRollingV1Adapter({profile, canCreate = true} = {}) {
         creatorDepositSompi: 400_000_000n,
         minCloseMinutes: 1,
         maxCloseMinutes: 10080,
+        supportsRegistry: true,
+        supportsExecReward: false,
       });
     },
     roundFingerprint(r) {

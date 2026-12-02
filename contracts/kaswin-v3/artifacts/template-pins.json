@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "protocol": "kaswin-v3",
+  "compilerPackage": "silverscript-lang",
+  "compilerPackageVersion": "1.0.1",
+  "compilerBinarySha256": "07f58766893ed151a2c03d43c030af8a31fd36a65cd57127bc4b40e3f03667d8",
+  "maxBatch": 8,
+  "maxShards": 1024,
+  "maxRecords": 1024,
+  "maxStateBytes": 73842,
+  "order": [
+    "s_frozen",
+    "m_settle_kas",
+    "m_settle_kcc20",
+    "s_open_kas",
+    "s_open_kcc20",
+    "m_sealed",
+    "m_collect_kas",
+    "m_collect_kcc20",
+    "m_open_kas",
+    "m_open_kcc20",
+    "factory"
+  ],
+  "templates": {
+    "s_frozen": {
+      "contract": "KaswinV3ShardFrozen",
+      "bytecodeBytes": 264,
+      "stateSpanLen": 122,
+      "tailBytes": 141,
+      "templateHash": "f9f8c36011b645851556b0c0bc0600706b32335b648f0df2484de23671408770",
+      "sourceSha256": "ec8ee0fac798be7577297fb0522a18da20e2909e8c8f672403be0e30766fd3c1",
+      "artifactSha256": "ada8a2af91d58cb530a71882be0144bc82e04f1013f785d5a33dfe1b04e938e1"
+    },
+    "m_settle_kas": {
+      "contract": "KaswinV3ManagerSettleKas",
+      "bytecodeBytes": 8390,
+      "stateSpanLen": 188,
+      "tailBytes": 8201,
+      "templateHash": "4817b29b6931c378d761147cba62a8507609776b9f0debe7c315885632f966a4",
+      "sourceSha256": "cf1fe91ea7c073f7c82d77e70d37812fc203a0e1c15068ebff34838d3f576b61",
+      "artifactSha256": "27cc305c7b69ca1c0c2083259ba2d7b98fea0d233cc1e8d4ce881e9f900cf02c"
+    },
+    "m_settle_kcc20": {
+      "contract": "KaswinV3ManagerSettleKcc20",
+      "bytecodeBytes": 8539,
+      "stateSpanLen": 188,
+      "tailBytes": 8350,
+      "templateHash": "a4089b5105ceab5e062f6eee08285cf16c16c7ccad2313d0b2bdf760b91e3edc",
+      "sourceSha256": "99fb0758547401580434b2374d72e4847ce9310a9e08927ca9875cf9092c24c3",
+      "artifactSha256": "7b3babd23a16d3b663da7d5fbbc5cdb4cfcb618b634d85c1ab0d3b832323ee6b"
+    },
+    "s_open_kas": {
+      "contract": "KaswinV3ShardOpenKas",
+      "bytecodeBytes": 2031,
+      "stateSpanLen": 154,
+      "tailBytes": 1876,
+      "templateHash": "47006a1776ce64fe2d199711d8398c550f7bb7919ad297183e5cbf34667e3bad",
+      "sourceSha256": "567fe70c9d1c950eabb79d2d6d7daff02fbcf3565ed9bdb808831a16dbdb4f64",
+      "artifactSha256": "4aa03007c12e1411b5e60129b627c6756145045965761690e97ced0018135353"
+    },
+    "s_open_kcc20": {
+      "contract": "KaswinV3ShardOpenKcc20",
+      "bytecodeBytes": 2830,
+      "stateSpanLen": 154,
+      "tailBytes": 2675,
+      "templateHash": "fc7adef380aae03024a64b9859a9b82986c9e8cf9cb9fc0cdbc93fdcf0ce333f",
+      "sourceSha256": "da93b2f7bd6dc9ff5d28032cf41c4a245c8860610710176de6b7e03c0a93799d",
+      "artifactSha256": "e45c6cef4006f9752f9c252661864bb252d2a1524896586b7012e60f818f7214"
+    },
+    "m_sealed": {
+      "contract": "KaswinV3ManagerSealed",
+      "bytecodeBytes": 2872,
+      "stateSpanLen": 188,
+      "tailBytes": 2683,
+      "templateHash": "4a458aea4cfc558056757f782372920567aa9da61d0d30b5f96a3df4665e1dcd",
+      "sourceSha256": "9739b76628a242acb2a63b296a92be1e1b1610e7b1428aa5df30e7be48ef84ac",
+      "artifactSha256": "fa836946c5c804e66968f31379c14cff03fcad711b29525d17c8a46f7d504b9e"
+    },
+    "m_collect_kas": {
+      "contract": "KaswinV3ManagerCollectKas",
+      "bytecodeBytes": 8488,
+      "stateSpanLen": 148,
+      "tailBytes": 8339,
+      "templateHash": "6cb79711cd66af24264eac77f475bf32f0272de58b4f972b4d0f80080cc976d3",
+      "sourceSha256": "62f27fc2e293d97f6cd85771331a61e5f2d793d8e47c5e2c4870a39eec711236",
+      "artifactSha256": "296c0533d18d79e50f35c1286aab1341753f4a403b61dcbccbe9f4f881f85e49"
+    },
+    "m_collect_kcc20": {
+      "contract": "KaswinV3ManagerCollectKcc20",
+      "bytecodeBytes": 8326,
+      "stateSpanLen": 148,
+      "tailBytes": 8177,
+      "templateHash": "a9fc3f6336347210d6ecf703739dae6e5fda4fb1abea13315ac628c164d13e1a",
+      "sourceSha256": "552f286da9032235a58e61f334a2c659868ad6810b411794b1e8ce828077e64a",
+      "artifactSha256": "9e08ad189db1fc832211c51ff64a2aa1bcc99976f15ced60965dd89212ad0582"
+    },
+    "m_open_kas": {
+      "contract": "KaswinV3ManagerOpenKas",
+      "bytecodeBytes": 2830,
+      "stateSpanLen": 116,
+      "tailBytes": 2713,
+      "templateHash": "adfa379c782eefede796489b389ec963764a42ecdc674d8fa4a769de48fd1650",
+      "sourceSha256": "05ebf59f02f65ee7e3f8c43b8cad38c1393054c25de1637b08f95f597f7f695f",
+      "artifactSha256": "ffee5da42ea29833718bdfdfa7990cb41579e967d7c7b99f4b3becb4934bd659"
+    },
+    "m_open_kcc20": {
+      "contract": "KaswinV3ManagerOpenKcc20",
+      "bytecodeBytes": 3370,
+      "stateSpanLen": 116,
+      "tailBytes": 3253,
+      "templateHash": "46e6c730a72dd0dd887be5c20f7566e3c5ddc25beb7685f6f0ccf4d127b88458",
+      "sourceSha256": "a3742f94179dcff5caf2fb10e4972847d95ef0fe33d7a5c82e420b07980621eb",
+      "artifactSha256": "a64289bb41e24969980e183e913642f58cab8f82a3d5137c2df8ec2f3a9b6125"
+    },
+    "factory": {
+      "contract": "KaswinV3Factory",
+      "bytecodeBytes": 1791,
+      "stateSpanLen": 13,
+      "tailBytes": 1777,
+      "templateHash": "5f0e4e3e5070602d1166c01c9b0482b78f1f96c2d9ff8be1070b3068630eca1c",
+      "sourceSha256": "7c96a0197b313203196a68ff9161c961cd82f130c6921f97075dbbe243344ca5",
+      "artifactSha256": "2e7277d54da38861bab70aa1624386437622ef981bb313745a656c607aa626be"
+    }
+  }
+}

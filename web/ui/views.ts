@@ -23,6 +23,7 @@ import {classifyRejection} from '../../scripts/tracking/conflict.mjs';
 import type {
   ActionState,
   AssetDescriptor,
+  Hex,
   CompatibleProfile,
   ConfirmCtx,
   CreateForm,
@@ -38,9 +39,11 @@ import type {
   Receipt,
   Round,
   ShardRecordView,
+  ShardSettlementGroup,
   ShardSettlementModel,
   ShardStatus,
   ShardView,
+  TokenMetadataView,
   VerifyState,
 } from '../app/types.ts';
 
@@ -57,7 +60,7 @@ const isTokenAsset=(a?: AssetDescriptor|null): a is AssetDescriptor & {kind: Exc
 const fmtAmt=(v: bigint,a?: AssetDescriptor|null): string=>isTokenAsset(a)?formatAssetAmount(v,a,{maxFrac:a.decimals}):kas(v);
 const signing=(w: Ctx['wallet']): boolean=>!!w&&(w.kind==='key'||w.kind==='extension');
 /** Receipt fees come from stored / imported data: a malformed value shows a dash instead of aborting the render. */
-const feeText=(v: unknown): string=>{try{return kas(BigInt(v as string));}catch{return '—';}};
+const feeText=(v: unknown): string=>{try{if(v==null||v==='')return '—';const n=BigInt(v as string);return n>0n?kas(n):'—';}catch{return '—';}};
 const hash=(v: string|null|undefined,{n=10,link=null,L=getLocale()}: {n?: number;link?: string|null;L?: Locale}={}): Raw|string=>v?html`<span class="hash"><span class="mono">${link?html`<a class="hash-link" href="${link}" target="_blank" rel="noopener noreferrer">${shortHash(v,n,6)}</a>`:shortHash(v,n,6)}</span><button class="copy" data-copy="${v}" aria-label="${L.common.copy}" title="${L.common.copy}">${ic('copy')}</button></span>`:'—';
 const kpi=(label: string,value: unknown,sub: unknown='')=>html`<div class="kpi"><small>${label}</small><strong>${value}</strong>${sub?html`<span>${sub}</span>`:''}</div>`;
 const wait=(daa: bigint|null,until: bigint,L: Locale): string=>daa==null?L.format.waitNeedDaa:daa>=until?L.format.waitNow:L.format.waitAbout(L.format.daaDuration(until-daa));
@@ -89,11 +92,23 @@ function stepText(i: Item,x: Ctx,L: Locale): string {
   return E.stepRefundShard(f.refundShard??0,f.shards);
 }
 const safeBig=(v: string|null|undefined): bigint=>{try{return v!=null?BigInt(v):0n;}catch{return 0n;}};
+const roundIdOf=(r?: Round|null,d?: DiscoveredRound|null): string|null=>{
+  const raw=r?.v3?.roundId??(d?.protocolData as Record<string,unknown>|undefined)?.roundId;
+  if(raw==null)return null;
+  const s=String(raw).trim();
+  return /^[0-9]+$/.test(s)?s:null;
+};
+const kaswinCidOf=(r?: Round|null,d?: DiscoveredRound|null): string|null=>{
+  const raw=r?.v3?.kaswinCid??(d?.protocolData as Record<string,unknown>|undefined)?.kaswinCid;
+  if(typeof raw!=='string')return null;
+  const s=raw.trim().toLowerCase();
+  return /^[0-9a-f]{64}$/.test(s)?s:null;
+};
 function indexedPhase(d: DiscoveredRound,L: Locale): Phase {
   const p=L.actions.phaseLabel;
   if(d.terminal){
-    if(d.terminal==='PAID')return {key:'paid',label:p.paid,tone:'gold'};
-    if(d.terminal==='EMPTY')return {key:'empty',label:p.empty,tone:'muted'};
+    if(d.terminal==='PAID'||d.terminal==='SETTLED')return {key:'paid',label:p.paid,tone:'gold'};
+    if(d.terminal==='EMPTY'||d.terminal==='EMPTY_CLOSED')return {key:'empty',label:p.empty,tone:'muted'};
     if(d.terminal==='REFUNDED')return {key:'refunded',label:p.refunded,tone:'muted'};
     return {key:'done',label:terminalLabel(d.terminal,L),tone:'muted'};
   }
@@ -102,6 +117,7 @@ function indexedPhase(d: DiscoveredRound,L: Locale): Phase {
   if(d.module==='win')return {key:'paying',label:p.paying,tone:'gold'};
   if(d.module==='refund')return {key:'refund',label:p.refund,tone:'amber'};
   if(d.phase==='CLOSING'){
+    if(d.subPhase==='m_collect')return {key:'open',label:p.closing,tone:'mint'};
     const cursor=Number((d.protocolData as Record<string,unknown>|undefined)?.cursor??d.settlementProgress?.done??0);
     return cursor<=0?{key:'open',label:p.open,tone:'mint'}:{key:'open',label:p.closing,tone:'mint'};
   }
@@ -145,8 +161,9 @@ function card(i: Item,x: Ctx,freshDisc?: DiscoveredRound): Raw {
   const have=tickets!=null,pct=have&&showCap?Math.min(100,tickets/f.ticketCap*100):isTerminal?100:0;
   const cta=L.actions.cardCta[ph.key]??L.common.viewDetails,u=isToken?asset.symbol:unitOf(x);
   const starred=!!x.saved?.has(r.cid);
-  return html`<article class="card t-${ph.tone}" data-open="${r.cid}" tabindex="0" role="button" aria-label="${E.openRoundAria(shortHash(r.cid))}">
-    <div class="row"><span class="badge t-${ph.tone}">${ph.label}</span><span class="badge asset-badge">${u}</span><span class="spacer"></span>${starred?html`<span class="star-mark" aria-hidden="true">★</span>`:''}</div>
+  const rid=roundIdOf(r,freshDisc??x.discovered?.find(d=>d.cid===r.cid));
+  return html`<article class="card t-${ph.tone}" data-open="${r.cid}" tabindex="0" role="button" aria-label="${E.openRoundAria(rid!=null?`#${rid}`:shortHash(r.cid))}">
+    <div class="row"><span class="badge t-${ph.tone}">${ph.label}</span><span class="badge asset-badge">${u}</span>${rid!=null?html`<span class="small muted mono">#${rid}</span>`:''}<span class="spacer"></span>${starred?html`<span class="star-mark" aria-hidden="true">★</span>`:''}</div>
     <div class="pool-head"><span class="pool-caption muted small">${E.cardPoolLabel(isTerminal)}</span>
       <div class="big">${have?fmtAmt(BigInt(tickets)*price,asset):'—'}<small>${u}</small></div></div>
     ${have?html`${showCap||isTerminal?html`<div class="bar"><i style="width:${pct}%"></i></div>`:''}<div class="row small muted"><span>${E.cardPerTicket(fmtAmt(price,asset),u)}</span><span>${E.cardSoldCount(tickets.toLocaleString(),f.ticketCap.toLocaleString(),showCap)}</span></div>`:html`<div class="small muted">${E.cardOpenDetails}</div>`}
@@ -169,11 +186,12 @@ function indexedCard(d: DiscoveredRound,x?: Ctx): Raw {
   const rawPrice=d.ticketPrice?safeBig(d.ticketPrice):0n;
   const tokenPool=isToken&&rawPrice>0n?BigInt(tkt)*rawPrice:0n;
   const starred=!!x?.saved?.has(d.cid);
+  const rid=roundIdOf(null,d);
   const showCap=!!(d.ticketCap&&d.ticketCap>0&&d.ticketCap<65536);
-  return html`<article class="card t-${ph.tone}" data-indexed="${d.cid}" tabindex="0" role="button" aria-label="${E.openRoundAria(shortHash(d.cid))}">
-    <div class="row"><span class="badge t-${ph.tone}">${ph.label}</span><span class="badge asset-badge">${u}</span><span class="spacer"></span>${starred?html`<span class="star-mark" aria-hidden="true">★</span>`:''}</div>
+  return html`<article class="card t-${ph.tone}" data-indexed="${d.cid}" tabindex="0" role="button" aria-label="${E.openRoundAria(rid!=null?`#${rid}`:shortHash(d.cid))}">
+    <div class="row"><span class="badge t-${ph.tone}">${ph.label}</span><span class="badge asset-badge">${u}</span>${rid!=null?html`<span class="small muted mono">#${rid}</span>`:''}<span class="spacer"></span>${starred?html`<span class="star-mark" aria-hidden="true">★</span>`:''}</div>
     <div class="pool-head"><span class="pool-caption muted small">${E.cardPoolLabel(!!d.terminal)}</span>
-      <div class="big">${isToken?(tokenPool>0n||rawPrice>0n?html`${fmtAmt(tokenPool,asset)}<small>${u}</small>`:html`${L.format.tickets(tkt)}`):(mval>0n?html`${kas(mval)}<small>${u}</small>`:html`${L.format.tickets(tkt)}`)}</div></div>
+      <div class="big">${isToken?(tokenPool>0n||rawPrice>0n?html`${fmtAmt(tokenPool,asset)}<small>${u}</small>`:html`${L.format.tickets(tkt)}`):(rawPrice>0n?html`${kas(BigInt(tkt)*rawPrice)}<small>${u}</small>`:(mval>0n?html`${kas(mval)}<small>${u}</small>`:html`${L.format.tickets(tkt)}`))}</div></div>
     ${d.terminal?html`<div class="bar"><i style="width:100%"></i></div>`:''}
     <div class="row small muted"><span>${rawPrice>0n?E.cardPerTicket(fmtAmt(rawPrice,asset),u):L.format.tickets(tkt)}</span><span>${rawPrice>0n?E.cardSoldCount(tkt.toLocaleString(),String(d.ticketCap??''),showCap):(d.terminal?E.cardSettled:'')}</span></div>
     <div class="row card-foot"><span class="card-next">${isRest?E.cardRestSync:indexedStep(d,ph,L)}</span><span class="card-cta">${cta} ${ic('arrow')}</span></div>
@@ -189,7 +207,7 @@ const missingProfilesOf=(x: Ctx)=>{
 };
 export function exploreView(x: Ctx): Raw {
   const L=locOf(x),E=L.explore;
-  const all=x.items,disc=x.discovered??[],q=x.S.query.trim().toLowerCase();
+  const all=x.items,disc=x.discovered??[];
   const discByCid=new Map(disc.map(d=>[d.cid,d])),localCids=new Set(all.map(i=>i.r.cid));
   const allEntries: ExploreEntry[]=[
     ...all.map(i=>{
@@ -215,10 +233,9 @@ export function exploreView(x: Ctx): Raw {
     done:entries.filter(isDone).length,
     saved:entries.filter(e=>saved.has(e.cid)).length,
   };
-  const phaseRank=(e: ExploreEntry): number=>{
-    if(isDone(e))return 3;
-    if(saved.has(e.cid))return 0;
-    return is(e,'open')?1:2;
+  const roundIdNum=(e: ExploreEntry): bigint|null=>{
+    const s=roundIdOf(e.item?.r,e.disc??discByCid.get(e.cid));
+    return s!=null?BigInt(s):null;
   };
   const rawFilter=x.S.filter||'live';
   const activeFilter=rawFilter==='open'?('live'):rawFilter;
@@ -228,13 +245,15 @@ export function exploreView(x: Ctx): Raw {
     if(activeFilter==='settle'&&!is(e,'paying','refund'))return false;
     if(activeFilter==='done'&&!isDone(e))return false;
     if(activeFilter==='saved'&&!saved.has(e.cid))return false;
-    return !q||e.cid.includes(q);
+    return true;
   }).sort((a,b)=>{
-    const r=phaseRank(a)-phaseRank(b);
-    if(r!==0)return r;
-    return x.S.sort==='value'?(b.value>a.value?1:b.value<a.value?-1:b.at-a.at):b.at-a.at;
+    if(x.S.sort==='value'&&a.value!==b.value)return b.value>a.value?1:-1;
+    const ra=roundIdNum(a),rb=roundIdNum(b);
+    if(ra!==null&&rb!==null&&ra!==rb)return rb>ra?1:-1;
+    if(ra!==null||rb!==null)return rb!==null?1:-1;
+    return b.at-a.at;
   });
-  const filteredOther=otherEntries.filter(e=>!q||e.cid.includes(q));
+  const filteredOther: ExploreEntry[]=[];
   const seg: [string,string][]=[['live',E.filters.live],['done',E.filters.done],['saved',E.filters.saved]];
   const isRest=x.conn.discoveredSource==='rest',isCache=x.conn.discoveredSource==='cache';
   const missingProfiles=x.conn.indexer&&!x.conn.indexerStale?missingProfilesOf(x):null;
@@ -244,26 +263,21 @@ export function exploreView(x: Ctx): Raw {
       ?html`<div class="notice warn">${E.noticeMissingProfiles(missingProfiles.map(p=>`${p.asset} (${shortHash(p.profileId,6,4)})`).join(L.listSep))}</div>`
       :'';
   const emptyInfo=E.emptyFiltered(entries.length,activeFilter!=='all');
-  const searchOpen=!!(x.S.searchOpen||x.S.query);
   return html`
-  <div class="toolbar plaza-toolbar${searchOpen?' search-open':''}">
+  <div class="toolbar plaza-toolbar">
     <div class="seg" role="group" aria-label="${E.filterAria}">${seg.map(([k,l])=>html`<button data-filter="${k}" aria-pressed="${activeFilter===k}">${l}<span class="c">${g[k]}</span></button>`)}</div>
     <span class="spacer"></span>
-    <div class="plaza-tools">
-      <button class="icon-btn plaza-search-btn${searchOpen?' on':''}" data-act="toggleSearch" aria-label="${E.searchPlaceholder}" title="${E.searchPlaceholder}" aria-expanded="${searchOpen}">${ic('search')}</button>
-      ${x.conn.indexer||isRest||isCache||x.conn.node?html`<button class="icon-btn" data-act="refreshIndex" aria-label="${E.refreshListTitle}" title="${E.refreshListTitle}">${ic('refresh')}</button>`:''}
-    </div>
-    <label class="search search-sm plaza-search">${ic('search')}<input id="q" placeholder="${E.searchPlaceholder}" value="${x.S.query}" autocomplete="off" spellcheck="false"></label>
+    ${x.conn.indexer||isRest||isCache||x.conn.node?html`<div class="plaza-tools"><button class="icon-btn" data-act="refreshIndex" aria-label="${E.refreshListTitle}" title="${E.refreshListTitle}">${ic('refresh')}</button></div>`:''}
   </div>
   ${sourceNotice}
   <div class="grid">${list.length?list.map(e=>e.item?card(e.item,x,e.disc):indexedCard(e.disc!,x)):html`<div class="empty">${ic('ticket')}<p>${entries.length?html`${emptyInfo.before}${emptyInfo.linkText?html`<button class="link" data-filter="all">${emptyInfo.linkText}</button>${emptyInfo.after}`:''}`:E.emptyNone}<button class="link" data-go2="create">${E.emptyCreateLink}</button>${E.emptyTail}</p></div>`}</div>
   ${x.indexerMore?html`<div style="margin-top:12px;text-align:center"><button class="btn sm" data-act="moreIndex">${L.common.loadMore}</button></div>`:''}
-  <details class="join-details"${x.S.join||!entries.length?' open':''}>
-    <summary class="small muted">${ic('download')} <span>${E.joinSummary}</span></summary>
-    <div class="joinrow" style="margin-top:10px"><input id="joinText" value="${x.S.join}" placeholder="${E.joinPlaceholder}" autocomplete="off" spellcheck="false" aria-label="${E.joinAria}"><button class="btn pri" data-act="join">${L.common.join}</button></div>
-  </details>
-  ${otherEntries.length?html`<details class="other-rounds-details">
-    <summary class="small dim" title="${E.incompatibleTitle}">${ic('archive')}<span>${E.incompatibleSummary(otherEntries.length)}</span></summary>
+  <section class="join-details" aria-label="${E.joinSummary}">
+    <div class="join-head small muted">${ic('download')} <span>${E.joinSummary}</span></div>
+    <div class="joinrow" style="margin-top:8px"><input id="joinText" value="${x.S.join}" placeholder="${E.joinPlaceholder}" autocomplete="off" spellcheck="false" aria-label="${E.joinAria}"><button class="btn pri" data-act="join">${L.common.join}</button></div>
+  </section>
+  ${filteredOther.length?html`<details class="other-rounds-details" data-dkey="explore-other">
+    <summary class="small dim" title="${E.incompatibleTitle}">${ic('archive')}<span>${E.incompatibleSummary(filteredOther.length)}</span></summary>
     <div class="panel" style="margin-top:10px;background:var(--panel2);border:1px dashed var(--line2)">
       <div class="grid">${filteredOther.map(e=>e.item?card(e.item,x):indexedCard(e.disc!,x))}</div>
     </div>
@@ -271,49 +285,176 @@ export function exploreView(x: Ctx): Raw {
 }
 
 /* ------------------------------------------------------------------ create */
-export interface CreateParse {ok: boolean;errors: string[];price: bigint|null;cap: number;min: number;mins: number;registry: boolean|string;registryAddr: string;isCustomRegistry: boolean}
+export interface CreateParse {
+  ok: boolean;errors: string[];price: bigint|null;cap: number;min: number;mins: number;
+  registry: boolean|string;registryAddr: string;isCustomRegistry: boolean;
+  execReward: bigint|null;execRewardError: boolean;
+  assetMode: 'kas'|'known'|'custom';assetCid: Hex|null;asset: AssetDescriptor;assetCidError: boolean;
+  allowDecimalPrice: boolean;priceMin: bigint;priceMax: bigint|null;
+  defaultExecReward: bigint;maxExecReward: bigint|null;shardDepositSompi?: bigint;
+}
+const CREATE_ZERO32='00'.repeat(32);
+const CREATE_HASH64=/^[0-9a-f]{64}$/;
+function resolveCreateAssetChoice(form: CreateForm, resolved: ProtocolCreateSpec, L: Locale, customToken?: TokenMetadataView|null) {
+  const C=L.create;
+  const known=resolved.knownAssets??[];
+  const ts=resolved.tokenAssetSpec??null;
+  const multiAsset=!!(resolved.supportsCustomTokenAsset||known.length>0);
+  const rawMode=form.assetMode;
+  if(!multiAsset){
+    return {
+      assetMode:'kas' as const,
+      assetCid:resolved.asset.tokenCovenantId??null,
+      asset:resolved.asset,
+      assetCidError:false,
+      assetCidErrMsg:null as string|null,
+      allowDecimalPrice:false,
+      priceMin:resolved.priceMin,
+      priceMax:resolved.priceMax,
+      defaultExecReward:resolved.defaultExecReward??0n,
+      maxExecReward:resolved.maxExecReward??null,
+      shardDepositSompi:resolved.shardDepositSompi,
+    };
+  }
+  if(rawMode==='custom'&&resolved.supportsCustomTokenAsset){
+    const rawCid=(form.customAssetCid??'').trim().toLowerCase();
+    const forbidden=new Set((ts?.forbiddenAssetCids??[]).map(x=>x.toLowerCase()));
+    let errMsg: string|null=null;
+    if(!rawCid)errMsg=C.errAssetCidRequired;
+    else if(!CREATE_HASH64.test(rawCid))errMsg=C.errAssetCidHex;
+    else if(rawCid===CREATE_ZERO32)errMsg=C.errAssetCidZero;
+    else if(forbidden.has(rawCid))errMsg=C.errAssetCidFactory;
+    const knownMatch=!errMsg?known.find(k=>k.assetCid.toLowerCase()===rawCid)??null:null;
+    const lookedUp=!errMsg&&customToken?.status==='resolved'&&customToken.cid.toLowerCase()===rawCid?customToken:null;
+    const dec=knownMatch?.decimals??(lookedUp&&Number.isInteger(lookedUp.decimals)?lookedUp.decimals!:null)??ts?.defaultDecimals??6;
+    const sym=knownMatch?.symbol??(lookedUp?.symbol?lookedUp.symbol:null)??(!errMsg?`KCC20-${rawCid.slice(0,6)}`:'KCC-20');
+    return {
+      assetMode:'custom' as const,
+      assetCid:errMsg?null:rawCid,
+      asset:{kind:'KCC20' as const,symbol:sym,decimals:dec,tokenCovenantId:errMsg?null:rawCid},
+      assetCidError:!!errMsg,
+      assetCidErrMsg:errMsg,
+      allowDecimalPrice:true,
+      priceMin:ts?.priceMin??1n,
+      priceMax:ts?.priceMax??null,
+      defaultExecReward:ts?.defaultExecReward??resolved.defaultExecReward??0n,
+      maxExecReward:ts?.maxExecReward??resolved.maxExecReward??null,
+      shardDepositSompi:ts?.shardDepositSompi??resolved.shardDepositSompi,
+    };
+  }
+  if(rawMode==='known'){
+    const cid=(form.assetCid??'').trim().toLowerCase();
+    const hit=known.find(k=>k.assetCid.toLowerCase()===cid)??null;
+    if(hit){
+      return {
+        assetMode:'known' as const,
+        assetCid:hit.assetCid.toLowerCase(),
+        asset:{kind:'KCC20' as const,symbol:hit.symbol,decimals:hit.decimals,tokenCovenantId:hit.assetCid.toLowerCase()},
+        assetCidError:false,
+        assetCidErrMsg:null as string|null,
+        allowDecimalPrice:true,
+        priceMin:ts?.priceMin??1n,
+        priceMax:ts?.priceMax??null,
+        defaultExecReward:ts?.defaultExecReward??resolved.defaultExecReward??0n,
+        maxExecReward:ts?.maxExecReward??resolved.maxExecReward??null,
+        shardDepositSompi:ts?.shardDepositSompi??resolved.shardDepositSompi,
+      };
+    }
+  }
+  return {
+    assetMode:'kas' as const,
+    assetCid:CREATE_ZERO32,
+    asset:resolved.asset,
+    assetCidError:false,
+    assetCidErrMsg:null as string|null,
+    allowDecimalPrice:false,
+    priceMin:resolved.priceMin,
+    priceMax:resolved.priceMax,
+    defaultExecReward:resolved.defaultExecReward??0n,
+    maxExecReward:resolved.maxExecReward??null,
+    shardDepositSompi:resolved.shardDepositSompi,
+  };
+}
+function parseDecimalUnits(raw: string, decimals: number): bigint|null {
+  const s=raw.trim();
+  if(!/^(0|[1-9][0-9]{0,11})(\.[0-9]+)?$/.test(s))return null;
+  const [w='0',f='']=s.split('.');
+  if(f.length>decimals)return null;
+  return BigInt(w)*(10n**BigInt(decimals))+BigInt((f+'0'.repeat(decimals)).slice(0,decimals));
+}
 export function parseCreate(
   form: CreateForm,
   net?: Pick<NetInfo,'key'|'addressPrefix'|'unit'|'label'|'registry'>,
   L: Locale=getLocale(),
   spec?: ProtocolCreateSpec|null,
   altProtoName?: string|null,
+  customToken?: TokenMetadataView|null,
 ): CreateParse {
   const C=L.create;
   const resolved=spec??defaultSequentialCreateSpec(net as NetInfo|null);
+  const picked=resolveCreateAssetChoice(form,resolved,L,customToken);
+  const supportsReg=resolved.supportsRegistry!==false;
+  const supportsExec=resolved.supportsExecReward===true;
   const defaultReg=net?.registry?.address??TN10_ROLLING_REGISTRY.address;
   const addrPrefix=net?.addressPrefix??'kaspatest';
-  const asset=resolved.asset;
+  const asset=picked.asset;
   const unit=isTokenAsset(asset)?asset.symbol:(net?.unit??asset.symbol);
   const label=net?.label??'Testnet 10';
-  const useReg=form.registry!==false;
+  const useReg=supportsReg&&form.registry!==false;
   const rawAddr=(form.registryAddr??'').trim().toLowerCase();
-  const regAddr=rawAddr||defaultReg;
+  const regAddr=supportsReg?(rawAddr||defaultReg):'';
   const isCustomRegistry=useReg&&regAddr!==defaultReg;
   let registry: boolean|string=false,regValid=true;
   if(useReg){
     try{addressToSpk(regAddr,addrPrefix);registry=regAddr===defaultReg?true:regAddr;}
     catch{regValid=false;}
   }
+  let execReward: bigint|null=supportsExec?picked.defaultExecReward:null;
+  let execRewardError=false;
   try {
-    const rawPrice=form.price.trim(),intPrice=/^(0|[1-9][0-9]{0,11})$/.test(rawPrice);
-    const price=intPrice?(asset.decimals===8?parseTkas(rawPrice):BigInt(rawPrice)*(10n**BigInt(asset.decimals))):null;
+    const rawPrice=form.price.trim();
+    const price=picked.allowDecimalPrice
+      ?parseDecimalUnits(rawPrice,asset.decimals)
+      :(/^(0|[1-9][0-9]{0,11})$/.test(rawPrice)?(asset.decimals===8?parseTkas(rawPrice):BigInt(rawPrice)*(10n**BigInt(asset.decimals))):null);
     const cap=resolved.fixedTicketCap!=null?resolved.fixedTicketCap:(/^[0-9]{1,8}$/.test(form.cap)?Number(form.cap):NaN);
     const min=resolved.fixedMinTickets!=null?resolved.fixedMinTickets:(/^[0-9]{1,8}$/.test(form.min)?Number(form.min):NaN);
     const customUnit=form.customUnit==='h'||form.customUnit==='d'?form.customUnit:'m';
     const customMult=customUnit==='d'?1440:customUnit==='h'?60:1;
     const mins=form.dur==='custom'?(/^[0-9]{1,5}$/.test(form.custom)?Number(form.custom)*customMult:NaN):Number(form.dur);
     const errors: string[]=[];
-    if(!resolved.supportedOnNet)errors.push(C.errUnsupportedNet(label,unit,altProtoName??(net?.unit??'KAS')));
-    if(price==null)errors.push(C.errPriceInt(unit));
-    else if(price<resolved.priceMin)errors.push(C.errPriceMin(fmtAmt(resolved.priceMin,asset),unit));
-    else if(resolved.priceMax!=null&&price>resolved.priceMax)errors.push(C.errPriceMax(fmtAmt(resolved.priceMax,asset),unit));
+    if(!resolved.supportedOnNet)errors.push(C.errUnsupportedNet(label,unit,altProtoName??''));
+    if(picked.assetCidErrMsg)errors.push(picked.assetCidErrMsg);
+    if(price==null)errors.push(picked.allowDecimalPrice?C.errPriceDecimal(unit,asset.decimals):C.errPriceInt(unit));
+    else if(price<picked.priceMin)errors.push(C.errPriceMin(fmtAmt(picked.priceMin,asset),unit));
+    else if(picked.priceMax!=null&&price>picked.priceMax)errors.push(C.errPriceMax(fmtAmt(picked.priceMax,asset),unit));
     if(resolved.fixedTicketCap==null&&!(cap>=resolved.minTicketCap&&cap<=resolved.maxTicketCap))errors.push(C.errCapRange(resolved.minTicketCap,resolved.maxTicketCap.toLocaleString()));
     if(resolved.fixedMinTickets==null&&!(min>=resolved.minTicketsFloor&&min<=cap))errors.push(C.errMinRange(resolved.minTicketsFloor));
-    if(!(mins>=resolved.minCloseMinutes&&mins<=resolved.maxCloseMinutes))errors.push(C.errDurRange);
+    if(!(mins>=resolved.minCloseMinutes&&mins<=resolved.maxCloseMinutes))errors.push(C.errDurRangeOf(resolved.minCloseMinutes,resolved.maxCloseMinutes));
+    if(supportsExec){
+      const rawRew=(form.execReward??'').trim();
+      if(rawRew){
+        const parsedRew=parseDecimalUnits(rawRew,asset.decimals);
+        if(parsedRew==null){execReward=null;execRewardError=true;errors.push(C.errExecReward(unit,asset.decimals));}
+        else if(picked.maxExecReward!=null&&parsedRew>picked.maxExecReward){execReward=parsedRew;execRewardError=true;errors.push(C.errExecRewardMax(fmtAmt(picked.maxExecReward,asset),unit));}
+        else {execReward=parsedRew;}
+      }
+    }
     if(useReg&&!regValid)errors.push(C.errRegAddr(label,addrPrefix));
-    return {ok:!errors.length,errors,price,cap,min,mins,registry,registryAddr:regAddr,isCustomRegistry};
-  } catch {return {ok:false,errors:[C.errPriceInt(unit)],price:null,cap:NaN,min:NaN,mins:NaN,registry:false,registryAddr:regAddr,isCustomRegistry};}
+    return {
+      ok:!errors.length,errors,price,cap,min,mins,registry,registryAddr:regAddr,isCustomRegistry,execReward,execRewardError,
+      assetMode:picked.assetMode,assetCid:picked.assetCid,asset:picked.asset,assetCidError:picked.assetCidError,
+      allowDecimalPrice:picked.allowDecimalPrice,priceMin:picked.priceMin,priceMax:picked.priceMax,
+      defaultExecReward:picked.defaultExecReward,maxExecReward:picked.maxExecReward,shardDepositSompi:picked.shardDepositSompi,
+    };
+  } catch {
+    return {
+      ok:false,errors:[picked.allowDecimalPrice?C.errPriceDecimal(unit,asset.decimals):C.errPriceInt(unit)],price:null,cap:NaN,min:NaN,mins:NaN,
+      registry:false,registryAddr:regAddr,isCustomRegistry,execReward:null,execRewardError:false,
+      assetMode:picked.assetMode,assetCid:picked.assetCid,asset:picked.asset,assetCidError:picked.assetCidError,
+      allowDecimalPrice:picked.allowDecimalPrice,priceMin:picked.priceMin,priceMax:picked.priceMax,
+      defaultExecReward:picked.defaultExecReward,maxExecReward:picked.maxExecReward,shardDepositSompi:picked.shardDepositSompi,
+    };
+  }
 }
 function createCta(x: Ctx,formOk: boolean,L: Locale): Raw {
   const C=L.create,w=x.wallet;
@@ -332,13 +473,44 @@ export function createView(x: Ctx): Raw {
   const symOf=(s: ProtocolCreateSpec)=>isTokenAsset(s.asset)?s.asset.symbol:u;
   const symCounts=new Map<string,number>();
   for(const s of specs){const sym=symOf(s);symCounts.set(sym,(symCounts.get(sym)??0)+1);}
-  const altLabel=altSpec?C.protoChoiceLabel(symOf(altSpec),altSpec.name,(symCounts.get(symOf(altSpec))??0)>1):u;
-  const p=parseCreate(f,x.net,L,spec,altLabel);
-  const ticketU=symOf(spec),defaultReg=x.net.registry.address;
-  const useReg=f.registry!==false,regVal=f.registryAddr!==undefined?f.registryAddr:defaultReg;
+  const altLabel=altSpec?C.protoChoiceLabel(symOf(altSpec),altSpec.name,(symCounts.get(symOf(altSpec))??0)>1):null;
+  const p=parseCreate(f,x.net,L,spec,altLabel,x.customTokenLookup);
+  const ticketU=isTokenAsset(p.asset)?p.asset.symbol:u,defaultReg=x.net.registry.address;
+  const knownAssets=spec.knownAssets??[];
+  const hasAssetSelector=!!(spec.supportsCustomTokenAsset||knownAssets.length>0);
+  const isKcc20Selected=p.assetMode!=='kas';
+  const lookup=p.assetMode==='custom'&&p.assetCid&&x.customTokenLookup?.cid.toLowerCase()===p.assetCid?x.customTokenLookup:null;
+  const lookupBal=lookup&&lookup.balance!=null?C.tokenLookupBalance(fmtAmt(lookup.balance,p.asset),ticketU):'';
+  const lookupNode=lookup?(lookup.status==='loading'
+    ?html`<small class="muted" role="status">${C.tokenLookupLoading}</small>`
+    :lookup.verified&&lookup.symbol
+      ?html`<small class="ok-text" style="color:var(--kas-ink)">${C.tokenLookupVerified(lookup.symbol,lookup.name??lookup.symbol,p.asset.decimals)}${lookupBal?` · ${lookupBal}`:''}</small>`
+      :lookup.existsOnChain
+        ?html`<small class="muted">${C.tokenLookupUnverified(p.asset.decimals)}${lookupBal?` · ${lookupBal}`:''}</small>`
+        :html`<small class="warn-text">${C.tokenLookupNotFound}</small>`):'';
+  const supportsReg=spec.supportsRegistry!==false,supportsExec=spec.supportsExecReward===true;
+  const useReg=supportsReg&&f.registry!==false,regVal=f.registryAddr!==undefined?f.registryAddr:defaultReg;
   const depKas=kas(spec.creatorDepositSompi);
   const effMin=spec.fixedMinTickets??(Number.isFinite(p.min)?p.min:spec.minTicketsFloor);
-  const advOpen=!useReg||p.isCustomRegistry||(spec.fixedTicketCap==null&&(!Number.isFinite(p.cap)||!Number.isFinite(p.min)||p.cap<spec.minTicketCap||p.cap>spec.maxTicketCap||p.min<spec.minTicketsFloor||p.min>p.cap));
+  const defRewText=supportsExec?fmtAmt(p.defaultExecReward,p.asset):'0';
+  const hasAdvControls=spec.fixedTicketCap==null||supportsReg||supportsExec;
+  const advSummary=spec.fixedTicketCap==null
+    ?C.moreOptionsSummary
+    :supportsReg
+      ?C.moreOptionsPublicSummary
+      :supportsExec
+        ?C.moreOptionsExecRewardSummary
+        :C.moreOptionsRulesSummary;
+  const advOpen=(supportsReg&&(!useReg||p.isCustomRegistry))
+    ||(supportsExec&&p.execRewardError)
+    ||(spec.fixedTicketCap==null&&(!Number.isFinite(p.cap)||!Number.isFinite(p.min)||p.cap<spec.minTicketCap||p.cap>spec.maxTicketCap||p.min<spec.minTicketsFloor||p.min>p.cap));
+  const fixedCapSummaryText=supportsReg
+    ?C.fixedCapInfo(spec.fixedMinTickets??spec.minTicketsFloor)
+    :C.fixedCapAutoListInfo(spec.fixedMinTickets??spec.minTicketsFloor,spec.maxShards,u);
+  const priceHintText=p.allowDecimalPrice
+    ?C.ticketPriceDecimalHint(fmtAmt(p.priceMin,p.asset),ticketU,p.asset.decimals)
+    :C.ticketPriceHint(fmtAmt(p.priceMin,p.asset),ticketU);
+  const selectedKnown=p.assetMode==='known'&&p.assetCid?knownAssets.find(k=>k.assetCid.toLowerCase()===p.assetCid)??null:null;
   return html`
   <div class="create-shell">
     <div class="panel">
@@ -350,7 +522,16 @@ export function createView(x: Ctx): Raw {
             ${specs.map(s=>{const sym=symOf(s);return html`<button type="button" data-proto="${s.protocolId}" aria-pressed="${s.protocolId===spec.protocolId}">${C.protoChoiceLabel(sym,s.name,(symCounts.get(sym)??0)>1)}</button>`;})}
           </div>
         </div>`:''}
-        <label class="field full">${C.ticketPriceLabel(ticketU)}<input id="cPrice" value="${f.price}" inputmode="numeric" maxlength="12"><small>${C.ticketPriceHint(fmtAmt(spec.priceMin,spec.asset),ticketU)}</small></label>
+        ${hasAssetSelector?html`<div class="field full">${C.protocolLabel}
+          <div class="pills currency-pills">
+            <button type="button" data-asset-mode="kas" aria-pressed="${p.assetMode==='kas'}">${u}</button>
+            ${knownAssets.map(k=>html`<button type="button" data-asset-mode="known" data-asset-cid="${k.assetCid}" aria-pressed="${p.assetMode==='known'&&p.assetCid===k.assetCid.toLowerCase()}">${k.symbol}</button>`)}
+            ${spec.supportsCustomTokenAsset?html`<button type="button" data-asset-mode="custom" aria-pressed="${p.assetMode==='custom'}">${C.customKcc20Option}</button>`:''}
+          </div>
+          ${selectedKnown?html`<small class="mono">${C.knownAssetMeta(shortHash(selectedKnown.assetCid,8,6),selectedKnown.decimals)}</small>`:''}
+        </div>`:''}
+        ${hasAssetSelector&&p.assetMode==='custom'?html`<label class="field full">${C.customAssetCidLabel}<input id="cAssetCid" class="mono" value="${f.customAssetCid??''}" spellcheck="false" autocomplete="off" maxlength="64" placeholder="${C.customAssetCidPlaceholder}" aria-invalid="${p.assetCidError?'true':'false'}">${lookupNode}<small>${C.customAssetCidHint(p.asset.decimals)}</small></label>`:''}
+        <label class="field full">${C.ticketPriceLabel(ticketU)}<input id="cPrice" value="${f.price}" inputmode="${p.allowDecimalPrice?'decimal':'numeric'}" maxlength="${p.allowDecimalPrice?'20':'12'}"><small>${priceHintText}</small></label>
         <div class="field full">${C.closeTimeLabel}<div class="pills">${L.actions.closePresets.map(([k,l])=>html`<button type="button" data-dur="${k}" aria-pressed="${f.dur===k}">${l}</button>`)}</div>
           ${f.dur==='custom'?(()=>{const cu=f.customUnit==='h'||f.customUnit==='d'?f.customUnit:'m';return html`<div class="custom-dur-row">
             <input id="cCustom" value="${f.custom}" inputmode="numeric" maxlength="5" placeholder="${C.customDurationPlaceholder(cu,spec.minCloseMinutes,spec.maxCloseMinutes)}">
@@ -361,24 +542,25 @@ export function createView(x: Ctx): Raw {
             </div>
           </div>`;})():''}
           <small>${C.closeRuleHint(effMin,ticketU)}</small></div>
-        <details class="adv-details full"${advOpen?' open':''}>
-          <summary class="small muted">${spec.fixedTicketCap!=null?C.moreOptionsPublicSummary:C.moreOptionsSummary}</summary>
+        ${hasAdvControls?html`<details class="adv-details full" data-dkey="create-adv"${advOpen?' open data-force-open="1"':''}>
+          <summary class="small muted">${advSummary}</summary>
           <div class="adv-body">
             ${spec.fixedTicketCap!=null
-              ?html`<p class="small muted" style="margin:0">${C.fixedCapInfo(spec.fixedMinTickets??spec.minTicketsFloor)}</p>`
+              ?html`<p class="small muted" style="margin:0">${fixedCapSummaryText}</p>`
               :html`<div class="form">
                 <label class="field">${C.ticketCapLabel}<input id="cCap" value="${f.cap}" inputmode="numeric" maxlength="8"><small>${C.ticketCapHint(spec.minTicketCap,spec.maxTicketCap.toLocaleString())}</small></label>
                 <label class="field">${C.minTicketsLabel}<input id="cMin" value="${f.min}" inputmode="numeric" maxlength="8"><small>${C.minTicketsHint(spec.minTicketsFloor)}</small></label>
               </div>`}
-            <label class="check"><input type="checkbox" id="cReg" ${useReg?'checked':''}>${C.advRegistryCheck(u)}</label>
+            ${supportsExec?html`<label class="field">${C.execRewardLabel(ticketU)}<input id="cExecReward" value="${f.execReward??''}" inputmode="decimal" maxlength="20" placeholder="${C.execRewardPlaceholder(defRewText)}"><small>${C.execRewardHint(defRewText,ticketU)}</small></label>`:''}
+            ${supportsReg?html`<label class="check"><input type="checkbox" id="cReg" ${useReg?'checked':''}>${C.advRegistryCheck(u)}</label>
             <label class="field" id="cRegBox" ${useReg?'':'hidden'}>${C.advRegistryAddrLabel}<input id="cRegAddr" value="${regVal}" spellcheck="false" autocomplete="off" placeholder="${defaultReg}">
               <small>${C.advRegistryAddrHint(u)}</small>
-              ${p.isCustomRegistry?html`<small class="why">${C.advRegistryCustomWarn}</small>`:''}</label>
+              ${p.isCustomRegistry?html`<small class="why">${C.advRegistryCustomWarn}</small>`:''}</label>`:''}
           </div>
-        </details>
+        </details>`:html`<p class="small muted full" style="margin:0">${fixedCapSummaryText}</p>`}
       </div>
       <div class="deposit-bar small muted">
-        <span>${ic('lock')} ${C.depositNotice(depKas,u)}</span>
+        <span>${ic('lock')} ${C.depositNotice(depKas,u)}${isKcc20Selected&&p.shardDepositSompi!=null?` · ${C.kcc20ShardDepositNote(kas(p.shardDepositSompi),u)}`:''}</span>
         ${signing(x.wallet)&&x.balance!=null?html`<span>${C.costCurrentBalance(kas(x.balance),u)}</span>`:''}
       </div>
       ${p.ok?'':html`<p class="err">${p.errors[0]}</p>`}
@@ -401,17 +583,28 @@ function actionCard(a: string,D: Detail,x: Ctx,L: Locale): Raw|'' {
   const g=x.gate(a),u=unitOf(x),tu=isToken?dAsset.symbol:u;
   const freeSet=meta?.freeActions,actFree=freeSet?freeSet.includes(a):(!isParallel&&isFree(a));
   const po=isParallel?L.actions.parallelOverride[a]:undefined;
-  const info=po?{title:po.title,verb:po.verb,desc:po.desc(u,tu),free:actFree}:{title:baseInfo.title,verb:baseInfo.verb,desc:baseInfo.desc(u),free:actFree};
+  let info=po?{title:po.title,verb:po.verb,desc:po.desc(u,tu),free:actFree}:{title:baseInfo.title,verb:baseInfo.verb,desc:baseInfo.desc(u),free:actFree};
+  const cf=a==='CLOSE'?D.interactive?.closeFlow??null:null;
+  if(cf){
+    if(cf.stage==='empty_close'){
+      info={title:R.closeEmptyTitle,verb:R.closeEmptyVerb,desc:R.closeEmptyDesc(u),free:actFree};
+    }else if(cf.stage==='start_collect'){
+      info={title:R.closeStartTitle(cf.currentStep,cf.totalSteps),verb:R.closeStartVerb(cf.currentStep,cf.totalSteps),desc:R.closeStartDesc(cf.openedShards,cf.totalSteps),free:actFree};
+    }else if(cf.stage==='collect_batch'){
+      info={title:R.closeCollectTitle(cf.currentStep,cf.totalSteps),verb:R.closeCollectVerb(cf.currentStep,cf.totalSteps),desc:R.closeCollectDesc(cf.nextBatchShards,cf.collectedShards,cf.openedShards),free:actFree};
+    }
+  }
   if(!s.ok&&/不适用|没有旧分片|不满足/.test(s.reason??''))return '';
   const draw=a==='DRAW'?drawReadiness(D,x):null;
   const waiting=!s.ok||!!draw&&!draw.ready,quantityError=a==='BUY'?qtyError(x.S.qty,f,s,L):null;
   const buySel=a==='BUY'?D.interactive?.buyShardSelector??null:null;
   const openShards=buySel?.options??[],canOpenNewShard=!!buySel?.canOpenNew;
+  const shardMaxRecs=openShards[0]?.maxRecords??D.protocolMeta?.shardSize??1024;
   const rawBuyMode=x.S.buyShard??'auto';
   const effBuyMode=rawBuyMode==='new'&&canOpenNewShard?'new':openShards.some(o=>o.shardId===rawBuyMode)?rawBuyMode:'auto';
   const needsNewShardDeposit=!!(buySel&&((effBuyMode==='new'&&canOpenNewShard)||(!openShards.length&&canOpenNewShard)));
   const allLedgersBusy=!!(buySel&&!openShards.length&&!canOpenNewShard);
-  const buyAdv=buySel?html`<details class="adv-details buy-adv"${effBuyMode!=='auto'?' open':''}>
+  const buyAdv=buySel?html`<details class="adv-details buy-adv" data-dkey="buy-adv"${effBuyMode!=='auto'?' open':''}>
     <summary class="small muted">${R.buyAdvSummary(buySel.activeOpenCount,buySel.maxActiveOpen)}</summary>
     <div class="adv-body">
       <label class="field">${R.shardSelectLabel}<select id="buyShardSelect">
@@ -419,14 +612,14 @@ function actionCard(a: string,D: Detail,x: Ctx,L: Locale): Raw|'' {
         ${canOpenNewShard?html`<option value="new" ${effBuyMode==='new'?'selected':''}>${R.shardNewOption(buySel.depositKas,u,buySel.activeOpenCount,buySel.maxActiveOpen)}</option>`:''}
         ${openShards.map(o=>html`<option value="${o.shardId}" ${effBuyMode===o.shardId?'selected':''}>${R.shardExistingOption(shortHash(o.shardId,6,4),o.tickets,o.recordCount,o.maxRecords)}</option>`)}
       </select></label>
-      <p class="small ${!canOpenNewShard&&openShards.length>=buySel.maxActiveOpen?'warn-text':'muted'}" style="margin:0">${!canOpenNewShard&&openShards.length>=buySel.maxActiveOpen?R.shardCapReachedHint(buySel.activeOpenCount,buySel.maxActiveOpen,256):R.buyAdvHint(buySel.depositKas,u)}</p>
+      <p class="small ${!canOpenNewShard&&openShards.length>=buySel.maxActiveOpen?'warn-text':'muted'}" style="margin:0">${!canOpenNewShard&&openShards.length>=buySel.maxActiveOpen?R.shardCapReachedHint(buySel.activeOpenCount,buySel.maxActiveOpen,shardMaxRecs):R.buyAdvHint(buySel.depositKas,u)}</p>
     </div>
   </details>`:'';
   const extra=a==='BUY'?html`<div class="qtyrow"><label class="field">${R.qtyLabel}<input id="qty" value="${x.S.qty}" inputmode="numeric" maxlength="8" aria-describedby="qtyCost" aria-invalid="${quantityError?'true':'false'}"></label>
     <div class="pills">${[1,10].map(n=>html`<button type="button" data-qty="${n}" aria-pressed="${x.S.qty===String(n)}">${L.format.tickets(n)}</button>`)}</div></div>
     <p class="small ${quantityError?'err':'muted'}" id="qtyCost" role="status" aria-live="polite">${qtyCost(x.S.qty,f,s,tu,D.asset,L)}</p>
     ${needsNewShardDeposit?html`<p class="small muted" style="margin:4px 0 0">${R.firstShardDepositHint(buySel!.depositKas,u)}</p>`:''}
-    ${allLedgersBusy?html`<p class="small warn-text" style="margin:4px 0 0">${R.shardCapReachedHint(buySel!.activeOpenCount,buySel!.maxActiveOpen,256)}</p>`:''}`:'';
+    ${allLedgersBusy?html`<p class="small warn-text" style="margin:4px 0 0">${R.shardCapReachedHint(buySel!.activeOpenCount,buySel!.maxActiveOpen,shardMaxRecs)}</p>`:''}`:'';
   const label=x.busy?L.common.working:draw&&!draw.ready?draw.button:waiting?R.unavailable:g.ok?(draw?draw.button:a==='BUY'?(needsNewShardDeposit?R.buyNowDeposit(buySel!.depositKas,u):R.buyNow):info.verb):g.fix==='wallet'?(a==='BUY'?R.connectAndBuy:L.chrome.connectWallet):g.fix==='settings'?R.checkConnection:R.unavailable;
   const attr=x.busy?'disabled aria-busy="true"':waiting?'disabled':g.ok?`data-act="${a}"`:g.fix?`data-fix="${g.fix}"`:'disabled';
   const primary=(g.ok||g.fix==='wallet')&&!waiting;
@@ -491,7 +684,7 @@ function txTable(D: Detail,x: Ctx,L: Locale): Raw {
     for(const t of r.receipts){
       if(t.finalized===false){list.push(t);continue;}
       if(t.action==='BUY'||t.action==='OPEN_SHARD'){omittedBuys++;continue;}
-      if(hasShards&&(t.action==='REFUND_OLD'||t.action==='REFUND_SELF'||t.action==='CLAIM_REFUND')){omittedRefunds++;continue;}
+      if(hasShards&&(t.action==='REFUND_OLD'||t.action==='REFUND_SELF'||t.action==='CLAIM_REFUND'||t.action==='REFUND_ALL')){omittedRefunds++;continue;}
       list.push(t);
     }
     cached={hasShards,len:r.receipts.length,list,omittedBuys,omittedRefunds};
@@ -527,37 +720,49 @@ function keyColorIdx(key: string): number {
 }
 const keyColor=(key: string): string=>DOT_COLORS[keyColorIdx(key)] as string;
 const SHARD_TILE_CACHE=new WeakMap<ShardRecordView[],{theme: string;drawRec: number;len: number;refunded: number;rgba: Uint8ClampedArray}>();
-const SHARD_STRIDE=18;
+const SHARD_TILE=32;
+const SHARD_STRIDE=SHARD_TILE+2;
+const shardTileSide=(n: number): number=>n<=4?2:n<=16?4:n<=64?8:n<=256?16:32;
+const shardWallCols=(count: number): number=>count<=8?8:16;
 export function paintShardCanvases(root: ParentNode,D: Detail|null,theme='dark'): void {
   if(!D?.shards?.length)return;
   const cv=root.querySelector<HTMLCanvasElement>('canvas[data-shard-wall]');
   if(!cv)return;
   const ctx2d=cv.getContext('2d');
   if(!ctx2d)return;
-  const shards=D.shards,cols=16,rows=Math.max(1,Math.ceil(shards.length/cols));
+  const shards=D.shards,cols=shardWallCols(shards.length),rows=Math.max(1,Math.ceil(shards.length/cols));
   const w=cols*SHARD_STRIDE,h=rows*SHARD_STRIDE;
   if(cv.width!==w)cv.width=w;
   if(cv.height!==h)cv.height=h;
   const draw=D.r.draw??null,light=theme==='light';
   const bgA: Rgb=light?[232,240,247]:[22,33,28],bgB: Rgb=light?[221,232,242]:[28,42,35];
   const archivedPaid: Rgb=light?[56,161,148]:[52,148,142],archivedRef: Rgb=light?[139,122,184]:[124,110,168];
-  const setTilePx=(tile: Uint8ClampedArray,pos: number,rgb: Rgb,alpha=1)=>{
-    const off=pos*4,bg=(((pos&15)+(pos>>4))&1)?bgB:bgA;
-    if(alpha>=1){tile[off]=rgb[0];tile[off+1]=rgb[1];tile[off+2]=rgb[2];}
-    else{tile[off]=Math.round(bg[0]+(rgb[0]-bg[0])*alpha);tile[off+1]=Math.round(bg[1]+(rgb[1]-bg[1])*alpha);tile[off+2]=Math.round(bg[2]+(rgb[2]-bg[2])*alpha);}
-    tile[off+3]=255;
+  const paintBlock=(tile: Uint8ClampedArray,bx: number,by: number,bs: number,rgb: Rgb,alpha=1)=>{
+    const bg=((bx+by)&1)?bgB:bgA;
+    const r=alpha>=1?rgb[0]:Math.round(bg[0]+(rgb[0]-bg[0])*alpha);
+    const g=alpha>=1?rgb[1]:Math.round(bg[1]+(rgb[1]-bg[1])*alpha);
+    const b=alpha>=1?rgb[2]:Math.round(bg[2]+(rgb[2]-bg[2])*alpha);
+    const x0=bx*bs,y0=by*bs;
+    for(let dy=0;dy<bs;dy++){
+      let off=((y0+dy)*SHARD_TILE+x0)*4;
+      for(let dx=0;dx<bs;dx++){
+        tile[off]=r;tile[off+1]=g;tile[off+2]=b;tile[off+3]=255;
+        off+=4;
+      }
+    }
   };
   const img=ctx2d.createImageData(w,h),buf=img.data;
+  const rowBytes=SHARD_TILE*4;
   for(let i=0;i<shards.length;i++){
-    const sh=shards[i]!,col=i&15,row=i>>4,ox=col*SHARD_STRIDE+1,oy=row*SHARD_STRIDE+1;
+    const sh=shards[i]!,col=i%cols,row=Math.floor(i/cols),ox=col*SHARD_STRIDE+1,oy=row*SHARD_STRIDE+1;
     let tile: Uint8ClampedArray;
     if(sh.records===null){
-      tile=new Uint8ClampedArray(1024);
-      for(let p=0;p<256;p++)setTilePx(tile,p,((p&15)+(p>>4))&1?bgB:bgA,1);
+      tile=new Uint8ClampedArray(SHARD_TILE*SHARD_TILE*4);
+      for(let by=0;by<16;by++)for(let bx=0;bx<16;bx++)paintBlock(tile,bx,by,2,((bx+by)&1)?bgB:bgA,1);
       const mark=sh.status==='refunded'?archivedRef:archivedPaid;
       for(let y=2;y<14;y++)for(let x=2;x<14;x++){
         const edge=x===2||x===13||y===2||y===13,check=((x+y)&1)===0&&x>=4&&x<=11&&y>=4&&y<=11;
-        if(edge||check)setTilePx(tile,y*16+x,mark,edge?.75:.45);
+        if(edge||check)paintBlock(tile,x,y,2,mark,edge?.75:.45);
       }
     }else{
       const drawRec=draw&&draw.shard===sh.index?draw.record:-1;
@@ -565,19 +770,20 @@ export function paintShardCanvases(root: ParentNode,D: Detail|null,theme='dark')
       if(cached&&cached.theme===theme&&cached.drawRec===drawRec&&cached.len===sh.records.length&&cached.refunded===sh.refundedRecords){
         tile=cached.rgba;
       }else{
-        tile=new Uint8ClampedArray(1024);
-        for(let p=0;p<256;p++)setTilePx(tile,p,((p&15)+(p>>4))&1?bgB:bgA,1);
+        tile=new Uint8ClampedArray(SHARD_TILE*SHARD_TILE*4);
+        const side=shardTileSide(sh.records.length),bs=SHARD_TILE/side,cap=side*side;
+        for(let by=0;by<side;by++)for(let bx=0;bx<side;bx++)paintBlock(tile,bx,by,bs,((bx+by)&1)?bgB:bgA,1);
         for(const rec of sh.records){
-          if(rec.index<0||rec.index>=256)continue;
+          if(rec.index<0||rec.index>=cap)continue;
           const isWin=drawRec===rec.index;
-          setTilePx(tile,rec.index,isWin?WIN_RGB:(DOT_RGBS[keyColorIdx(rec.key)] as Rgb),!isWin&&rec.refunded?.45:1);
+          paintBlock(tile,rec.index%side,Math.floor(rec.index/side),bs,isWin?WIN_RGB:(DOT_RGBS[keyColorIdx(rec.key)] as Rgb),!isWin&&rec.refunded?.45:1);
         }
         SHARD_TILE_CACHE.set(sh.records,{theme,drawRec,len:sh.records.length,refunded:sh.refundedRecords,rgba:tile});
       }
     }
-    for(let y=0;y<16;y++){
-      const srcOff=y*64,dstOff=((oy+y)*w+ox)*4;
-      buf.set(tile.subarray(srcOff,srcOff+64),dstOff);
+    for(let y=0;y<SHARD_TILE;y++){
+      const srcOff=y*rowBytes,dstOff=((oy+y)*w+ox)*4;
+      buf.set(tile.subarray(srcOff,srcOff+rowBytes),dstOff);
     }
   }
   ctx2d.putImageData(img,0,0);
@@ -622,7 +828,7 @@ function purchaseTip(rec: ShardRecordView|null,sh: ShardView,D: Detail,x: Ctx,L:
 }
 function selectedShardPanel(sh: ShardView,D: Detail,x: Ctx,L: Locale): Raw {
   const R=L.round,tone=SHARD_TONE[sh.status].tone,statusLabel=R.shardStatus[sh.status],recs=sh.records,draw=D.r.draw??null,pixelMode=!!x.S.pixelMode;
-  const modeSwitch=recs&&recs.length?html`<div class="seg" role="group" aria-label="${R.shardModeAria}"><button type="button" data-pixelmode="0" aria-pressed="${!pixelMode}">${R.shardModeNum}</button><button type="button" data-pixelmode="1" aria-pressed="${pixelMode}">${R.shardModePixel}</button></div>`:'';
+  const modeSwitch=recs&&recs.length&&recs.length<=256?html`<div class="seg" role="group" aria-label="${R.shardModeAria}"><button type="button" data-pixelmode="0" aria-pressed="${!pixelMode}">${R.shardModeNum}</button><button type="button" data-pixelmode="1" aria-pressed="${pixelMode}">${R.shardModePixel}</button></div>`:'';
   const header=html`<div class="shard-head"><span class="badge ${tone}">${statusLabel}</span>
     <h4>${sh.kind==='active'?R.shardCurrentTitle:R.shardFrozenTitle(sh.index+1)}</h4>
     <span class="small muted">${R.shardHeaderMeta(rangeText(sh.startTicket,sh.endTicket),L.format.tickets(sh.tickets),recs?recs.length:null)}</span>
@@ -630,7 +836,10 @@ function selectedShardPanel(sh: ShardView,D: Detail,x: Ctx,L: Locale): Raw {
     ${modeSwitch}<button type="button" class="btn sm" data-shard="close">${R.shardCollapse}</button></div>`;
   if(recs===null){
     const shardRefunds=sh.status==='refunded'||sh.status==='refunding'?shardRefundReceipts(sh,D):[];
-    const body=R.shardRecycledBody(sh.status==='refunded',sh.tickets.toLocaleString(),!!sh.hash);
+    const isReclaimed=sh.status==='settled'||sh.status==='refunded';
+    const body=isReclaimed
+      ?R.shardRecycledBody(sh.status==='refunded',sh.tickets.toLocaleString(),!!sh.hash)
+      :R.shardCompactFrozenBody(sh.tickets.toLocaleString(),!!sh.hash);
     return html`<div class="shard-detail">${header}
       <p class="muted small">${body.before}${sh.hash?html`${body.hashLabel}<span class="mono">${shortHash(sh.hash,10,6)}</span>`:''}${body.after}</p>
       ${shardRefunds.length?html`<div class="tip-body" style="margin-top:6px"><span>${R.shardRefundTxs(shardRefunds.length)}${shardRefunds.map(t=>hash(t.txid,{n:8,link:x.ex.tx(t.txid),L}))}</span></div>`:''}</div>`;
@@ -644,11 +853,15 @@ function selectedShardPanel(sh: ShardView,D: Detail,x: Ctx,L: Locale): Raw {
     const title=R.shardCellTitle(rec.index+1,rangeText(rec.startTicket,rec.endTicket),rec.count,shortHash(addr,8,6),rec.mine,isWin?draw.ticket+1:null,rec.refunded);
     return html`<button type="button" class="cell${isWin?' w':''}${rec.mine?' me':''}${rec.refunded?' refunded':''}${isSel?' active':''}" style="--c:${keyColor(rec.key)}" data-purchase="${rec.index}" aria-pressed="${isSel}" aria-label="${R.shardCellAria(rec.index+1)}" title="${title}">${isWin?'🏆':rec.index+1}</button>`;
   });
-  const emptyCount=Math.max(0,256-recs.length);
+  const maxCap=Math.max(recs.length,D.protocolMeta?.shardSize??1024);
+  const mCols=recs.length<=32?8:recs.length<=256?16:32;
+  const totalSlots=Math.min(maxCap,Math.max(mCols,Math.ceil(recs.length/mCols)*mCols));
+  const effectivePixelMode=pixelMode||mCols>=32;
+  const emptyCount=Math.max(0,totalSlots-recs.length);
   const blanks=emptyCount>0?Array.from({length:emptyCount},()=>html`<span class="cell blank" aria-hidden="true"></span>`):[];
   const legend=draw&&draw.shard===sh.index?html`<div class="legend"><span><i style="--c:var(--gold)"></i>${R.shardWinLegend(draw.ticket+1,draw.record+1)}</span></div>`:'';
   return html`<div class="shard-detail">${header}
-    <div class="matrix${pixelMode?' pixel':''}" role="region" aria-label="${R.shardMatrixAria}">${cells}${blanks}</div>
+    <div class="matrix${effectivePixelMode?' pixel':''}" style="--mcols:${mCols}" role="region" aria-label="${R.shardMatrixAria}">${cells}${blanks}</div>
     ${purchaseTip(selRec,sh,D,x,L)}
     ${legend}
   </div>`;
@@ -664,11 +877,12 @@ function shardSection(D: Detail,x: Ctx,L: Locale): Raw {
   }
   if(!shards.length)return html`<p class="muted small">${R.shardNoneYet}</p>`;
   const draw=r.draw??null,selIdx=x.S.shard??null,sel=selIdx!=null?shards.find(s=>s.index===selIdx)??null:null;
+  const isReclaimed=(s: ShardView)=>s.status==='settled'||s.status==='refunded';
   const counts={frozen:shards.filter(s=>s.kind==='frozen').length,active:shards.filter(s=>s.kind==='active').length,
-    refunding:shards.some(s=>s.status==='refunding'),done:shards.some(s=>s.records===null),mine:shards.some(s=>s.mineCount>0)};
-  const rows=Math.max(1,Math.ceil(shards.length/16));
+    refunding:shards.some(s=>s.status==='refunding'),done:shards.some(s=>s.records===null&&isReclaimed(s)),mine:shards.some(s=>s.mineCount>0)};
+  const wallCols=shardWallCols(shards.length),rows=Math.max(1,Math.ceil(shards.length/wallCols));
   const cells=shards.map(sh=>{
-    const statusLabel=R.shardStatus[sh.status],isSel=sel?.index===sh.index,done=sh.records===null,isWinShard=!!draw&&draw.shard===sh.index;
+    const statusLabel=R.shardStatus[sh.status],isSel=sel?.index===sh.index,done=sh.records===null&&isReclaimed(sh),isWinShard=!!draw&&draw.shard===sh.index;
     const title=R.shardCardTitle(sh.index+1,statusLabel,rangeText(sh.startTicket,sh.endTicket),L.format.tickets(sh.tickets),sh.recordCount,isWinShard?draw.ticket+1:null,sh.mineCount);
     return html`<button type="button" class="shard-card${isWinShard?' w':''}${done?' done':''}${sh.mineCount>0?' me':''}${isSel?' active':''}" data-shard="${sh.index}" aria-pressed="${isSel}" aria-label="${R.shardAria(sh.index+1)}" title="${title}"></button>`;
   });
@@ -682,8 +896,8 @@ function shardSection(D: Detail,x: Ctx,L: Locale): Raw {
   </div>`;
   const shardSettle=D.interactive?.shardSettlement?shardSettlementList(D.interactive.shardSettlement,D,x,L):'';
   return html`<p class="small muted" style="margin:0 0 8px">${R.shardSummary(r.terminal?R.shardEndedPrefix(terminalLabel(r.terminal,L)):'',shards.length,counts.frozen,f.tickets.toLocaleString())}</p>
-    <div class="shard-wall"><div class="shard-wall-inner" style="--rows:${rows}">
-      <canvas class="shard-wall-canvas" width="288" height="${rows*SHARD_STRIDE}" data-shard-wall="1" aria-hidden="true"></canvas>
+    <div class="shard-wall"><div class="shard-wall-inner" style="--cols:${wallCols};--rows:${rows}">
+      <canvas class="shard-wall-canvas" width="${wallCols*SHARD_STRIDE}" height="${rows*SHARD_STRIDE}" data-shard-wall="1" aria-hidden="true"></canvas>
       <div class="shard-grid" role="region" aria-label="${R.shardGridAria}">${cells}</div>
     </div></div>
     ${legend}
@@ -696,10 +910,10 @@ function shardSettlementList(st: ShardSettlementModel,D: Detail,x: Ctx,L: Locale
   return html`<div class="list" style="display:grid;gap:8px;margin-top:12px">${st.groups.map(g=>html`
     <div class="card" style="padding:10px">
       <div class="row small"><strong>${R.shardItemLabel(shortHash(g.shardId,8,6))}</strong><span class="spacer"></span><span class="badge">${g.mode==='payout'?R.shardPayoutBadge:R.shardRefundBadge}</span></div>
-      ${g.mode==='payout'?html`<div class="btnrow" style="margin-top:8px">
+      ${g.mode==='payout'?(g.selfPayoutOp||g.execPayoutOp?html`<div class="btnrow" style="margin-top:8px">
         ${g.selfPayoutOp?html`<button type="button" class="btn sm pri" data-proto-act="${g.selfPayoutOp.action}" data-shard-cid="${g.selfPayoutOp.shardCid}" ${busy?'disabled':''}>${R.shardPayoutSelfShort}</button>`:''}
         ${g.execPayoutOp?html`<button type="button" class="btn sm ${g.selfPayoutOp?'':'pri'}" data-proto-act="${g.execPayoutOp.action}" data-shard-cid="${g.execPayoutOp.shardCid}" ${busy?'disabled':''}>${R.shardPayoutExecShort(rew,tu)}</button>`:''}
-      </div>`:''}
+      </div>`:(g.execWaitDaa&&g.execWaitDaa>0n?html`<p class="small muted" style="margin:6px 0 0">${R.shardPayoutSelfWindowWait(L.format.daaDuration(g.execWaitDaa),rew,tu)}</p>`:'')):''}
       ${g.mode==='refund'&&g.claims?html`<div style="margin-top:8px;display:grid;gap:6px">${g.claims.map(c=>html`<div class="row small"><span>#${c.recordIndex+1} (${shortHash(c.buyerKey,6,4)} · ${L.format.tickets(c.tickets)} · ${fmtAmt(c.amount,D.asset)} ${tu})</span><span class="spacer"></span>
         ${c.claimed?html`<span class="tag">${R.shardClaimedTag}</span>`:html`<button type="button" class="btn sm pri" data-proto-act="${c.op.action}" data-shard-cid="${c.op.shardCid}" data-rec-idx="${c.op.recIdx}" ${busy?'disabled':''}>${R.shardClaimShort}</button>`}</div>`)}</div>`:''}
     </div>`)}</div>`;
@@ -709,16 +923,30 @@ function shardSettlementHero(st: ShardSettlementModel,D: Detail,x: Ctx,L: Locale
   const R=L.round,kasU=unitOf(x),tu=isTokenAsset(D.asset)?D.asset.symbol:kasU,rew=st.execRewardFormatted??'0',dep=st.depositKas;
   const hasRefund=st.mode==='refund';
   const canAct=!x.busy&&signing(x.wallet)&&!!x.conn.node;
+  const hasAnyPayoutOp=!hasRefund&&st.groups.some(g=>g.mode==='payout'&&(g.selfPayoutOp||g.execPayoutOp));
+  const waitDaa=!hasRefund?st.groups.reduce((min,g)=>g.execWaitDaa&&g.execWaitDaa>0n&&(min===0n||g.execWaitDaa<min)?g.execWaitDaa:min,0n):0n;
+  const payoutDesc=!signing(x.wallet)
+    ?R.shardPayoutHeroDesc(dep,kasU,rew,tu)
+    :D.isWinner
+      ?R.shardPayoutHeroWinnerDesc(tu)
+      :hasAnyPayoutOp
+        ?R.shardPayoutHeroOtherDesc(rew,tu)
+        :waitDaa>0n
+          ?R.shardPayoutSelfWindowWait(L.format.daaDuration(waitDaa),rew,tu)
+          :R.shardPayoutWaitingWinner;
+  const fmtGroupAmt=(g: ShardSettlementGroup)=>g.amount!=null&&g.amount>0n?fmtAmt(g.amount,D.asset):undefined;
   return html`<div class="act act-hero">
     <h4>${hasRefund?R.shardRefundHeroTitle(tu,dep,kasU):R.shardPayoutHeroTitle(tu,dep,kasU)}</h4>
-    <p>${hasRefund?R.shardRefundHeroDesc(dep,kasU,tu):R.shardPayoutHeroDesc(dep,kasU,rew,tu)}</p>
-    ${!signing(x.wallet)?html`<div class="why">${R.shardNeedWallet}</div><button type="button" class="btn pri block" data-fix="wallet">${R.shardConnectToClaim}</button>`:html`
+    <p>${hasRefund?R.shardRefundHeroDesc(dep,kasU,tu):payoutDesc}</p>
+    ${!signing(x.wallet)?html`<div class="why">${R.shardNeedWallet}</div><button type="button" class="btn pri block" data-fix="wallet">${R.shardConnectToClaim}</button>`
+      :(hasRefund||hasAnyPayoutOp)?html`
       <div style="display:grid;gap:8px;margin-top:8px">${st.groups.map(g=>g.mode==='refund'&&g.claims?html`
         ${g.claims.map(c=>c.claimed?'':html`<button type="button" class="btn pri block" data-proto-act="${c.op.action}" data-shard-cid="${c.op.shardCid}" data-rec-idx="${c.op.recIdx}" ${canAct?'':'disabled'}>${x.busy?L.common.working:R.shardClaimBtn(fmtAmt(c.amount,D.asset),tu,shortHash(g.shardId,6,4),c.recordIndex+1)}</button>`)}
-      `:html`<div class="btnrow">
-        ${g.selfPayoutOp?html`<button type="button" class="btn pri" data-proto-act="${g.selfPayoutOp.action}" data-shard-cid="${g.selfPayoutOp.shardCid}" ${canAct?'':'disabled'}>${x.busy?L.common.working:R.shardPayoutSelfBtn(shortHash(g.shardId,6,4))}</button>`:''}
-        ${g.execPayoutOp?html`<button type="button" class="btn ${g.selfPayoutOp?'':'pri'}" data-proto-act="${g.execPayoutOp.action}" data-shard-cid="${g.execPayoutOp.shardCid}" ${canAct?'':'disabled'}>${x.busy?L.common.working:R.shardPayoutExecBtn(rew,tu,shortHash(g.shardId,6,4))}</button>`:''}
-      </div>`)}</div>`}
+      `:(()=>{
+        const amt=fmtGroupAmt(g);
+        if(!g.selfPayoutOp&&!g.execPayoutOp)return '';
+        return html`${g.selfPayoutOp?html`<button type="button" class="btn pri block" data-proto-act="${g.selfPayoutOp.action}" data-shard-cid="${g.selfPayoutOp.shardCid}" ${canAct?'':'disabled'}>${x.busy?L.common.working:R.shardPayoutSelfBtn(shortHash(g.shardId,6,4),amt,tu)}</button>`:''}${g.execPayoutOp?html`<button type="button" class="btn pri block" data-proto-act="${g.execPayoutOp.action}" data-shard-cid="${g.execPayoutOp.shardCid}" ${canAct?'':'disabled'}>${x.busy?L.common.working:R.shardPayoutExecBtn(rew,tu,shortHash(g.shardId,6,4),amt)}</button>`:''}`;
+      })())}</div>`:''}
   </div>`;
 }
 function discoveredDetailView(d: DiscoveredRound,x: Ctx,L: Locale): Raw {
@@ -755,12 +983,13 @@ function discoveredDetailView(d: DiscoveredRound,x: Ctx,L: Locale): Raw {
     ?L.actions.hintTerminal[d.terminal]??''
     :(isParallel&&L.actions.hintModuleParallel[d.module??'']?L.actions.hintModuleParallel[d.module??'']!(u,kasU):L.actions.hintModule[d.module??'']??'');
   const starred=!!x.saved?.has(cid);
+  const rid=roundIdOf(null,d);
   return html`
   <div class="round-shell">
   <div class="toolbar"><button class="btn sm" data-go2="explore">${ic('arrow')}${L.common.back}</button><span class="spacer"></span>
     <button class="btn sm star-btn${starred?' starred':''}" data-act="toggleStar" aria-pressed="${starred?'true':'false'}">${ic('star')}${starred?L.common.starred:L.common.star}</button></div>
   <div class="panel t-${ph.tone} round-hero">
-    <div class="row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="badge t-${ph.tone}">${ph.label}</span><span class="badge asset-badge">${u}</span><span class="spacer"></span>
+    <div class="row" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="badge t-${ph.tone}">${ph.label}</span><span class="badge asset-badge">${u}</span>${rid!=null?html`<span class="tag mono">${R.roundNumberBadge(rid)}</span>`:''}<span class="spacer"></span>
       <span class="tag">${isIncompat?R.incompatibleBadge:R.localCacheSummary}</span></div>
     <div class="hero-kpis cols-2">
       ${kpi(d.terminal?R.kpiSoldTotal:R.kpiCurrentPool,isToken?`${fmtAmt(tokenPool,asset)} ${u}`:(mval>0n?`${kas(mval)} ${u}`:(d.terminal?R.kpiSettled:'—')))}
@@ -778,28 +1007,34 @@ function drawVerifySection(D: Detail,x: Ctx,L: Locale): Raw|'' {
   if(!f.winnerKey&&!r.draw)return '';
   const draw=r.draw??null,proof=draw?.proof??null;
   if(!proof){
-    return html`<details class="adv-details draw-verify-box" style="margin-top:12px">
+    return html`<details class="adv-details draw-verify-box" data-dkey="draw-verify" style="margin-top:12px">
       <summary class="small muted">${ic('check')} ${R.drawVerifySummary}</summary>
       <div class="adv-body"><p class="small muted" style="margin:0">${x.conn.node===false?R.drawVerifyNeedNode:R.drawVerifyLoading}</p></div>
     </details>`;
   }
   const check=recomputeDrawProof(proof);
+  const isV3Draw=proof.scheme==='kaswin-v3';
   const pyScript=buildPythonVerifyScript(proof);
   const blockLink=x.ex.block?x.ex.block(proof.targetBlockHash):undefined;
-  return html`<details class="adv-details draw-verify-box" style="margin-top:12px">
+  const okBanner=isV3Draw
+    ?R.drawVerifyOkV3(proof.winningTicket,(draw?.shard??0)+1,(draw?.record??0)+1)
+    :R.drawVerifyOk(proof.winningTicket,(draw?.shard??0)+1,(draw?.record??0)+1);
+  return html`<details class="adv-details draw-verify-box" data-dkey="draw-verify" style="margin-top:12px">
     <summary class="small">${ic('check')} ${R.drawVerifySummary}</summary>
     <div class="adv-body">
-      <div class="notice ${check.ok?'ok':'bad'}" style="margin:0">${check.ok?R.drawVerifyOk(proof.winningTicket,(draw?.shard??0)+1,(draw?.record??0)+1):R.drawVerifyBad}</div>
+      <div class="notice ${check.ok?'ok':'bad'}" style="margin:0">${check.ok?okBanner:R.drawVerifyBad}</div>
       <dl class="kv">
         ${draw?.txid?html`<dt>${R.drawVerifyDrawTx}</dt><dd>${hash(draw.txid,{n:10,link:x.ex.tx(draw.txid),L})}</dd>`:''}
         <dt>${R.drawVerifySealedUtxo}</dt><dd class="mono small">${shortHash(proof.sealedTxid,10,6)}:${proof.sealedIndex}</dd>
-        <dt>${R.drawVerifyBoundary}</dt><dd class="mono small">${R.drawVerifyBoundaryVal(proof.sealedDaa,proof.boundaryDaa)}</dd>
-        <dt>${R.drawVerifyTargetBlock}</dt><dd>${hash(proof.targetBlockHash,{n:10,link:blockLink,L})}<div class="small muted mono">${R.drawVerifyTargetDaa(proof.parentBlockDaa,proof.targetBlockDaa,proof.boundaryDaa)}</div></dd>
+        <dt>${R.drawVerifyBoundary}</dt><dd class="mono small">${R.drawVerifyBoundaryVal(String(proof.sealedDaa),String(proof.boundaryDaa))}</dd>
+        <dt>${R.drawVerifyTargetBlock}</dt><dd>${hash(proof.targetBlockHash,{n:10,link:blockLink,L})}<div class="small muted mono">${R.drawVerifyTargetDaa(String(proof.parentBlockDaa),String(proof.targetBlockDaa),String(proof.boundaryDaa))}</div></dd>
         <dt>${R.drawVerifySeqCommit}</dt><dd>${hash(proof.sequenceCommitment,{n:10,L})}</dd>
         <dt>${R.drawVerifyTotal}</dt><dd class="mono">${proof.totalTickets.toLocaleString()}</dd>
-        <dt>${R.drawVerifySeed}</dt><dd>${hash(proof.seed,{n:10,L})}</dd>
-        <dt>${R.drawVerifyDigest}</dt><dd>${hash(proof.digest,{n:10,L})}</dd>
-        <dt>${R.drawVerifySample}</dt><dd class="mono small">${R.drawVerifyFormula(proof.sample,proof.totalTickets,proof.winningTicket)}</dd>
+        ${isV3Draw
+          ?html`<dt>${R.drawVerifyPrefix}</dt><dd class="mono small">0x${proof.sampleHex14??proof.targetBlockHash.slice(0,14)}</dd>`
+          :html`<dt>${R.drawVerifySeed}</dt><dd>${hash(proof.seed??'',{n:10,L})}</dd>
+        <dt>${R.drawVerifyDigest}</dt><dd>${hash(proof.digest??'',{n:10,L})}</dd>`}
+        <dt>${isV3Draw?R.drawVerifySampleV3:R.drawVerifySample}</dt><dd class="mono small">${R.drawVerifyFormula(String(proof.sample),proof.totalTickets,proof.winningTicket)}</dd>
       </dl>
       <div class="btnrow"><button type="button" class="btn sm" data-copy="${pyScript}">${ic('copy')}${R.drawVerifyCopyPython}</button></div>
       <p class="small muted" style="margin:0">${R.drawVerifyHint}</p>
@@ -823,7 +1058,9 @@ export function roundView(x: Ctx): Raw {
     return html`<div class="empty">${R.notFound}<button class="link" data-go2="explore">${L.common.backToList}</button></div>`;
   }
   const {r,f}=D,dAsset=D.asset,meta=D.protocolMeta,isToken=isTokenAsset(dAsset),isParallel=meta?meta.shardModel==='parallel':(isToken||!!D.interactive?.shardSettlement);
-  const ph=localizePhase(D.ph,L),price=f.ticketPrice,open=!r.terminal&&!r.halted&&!r.intent&&r.manager,u=unitOf(x),tu=isToken?dAsset.symbol:u;
+  const basePh=localizePhase(D.ph,L),cf=D.interactive?.closeFlow??null;
+  const ph=!r.terminal&&!r.halted&&cf?.stage==='collect_batch'?{...basePh,label:L.actions.phaseLabel.closing}:basePh;
+  const price=f.ticketPrice,open=!r.terminal&&!r.halted&&!r.intent&&!p&&r.manager,u=unitOf(x),tu=isToken?dAsset.symbol:u;
   const maxShards=meta?.maxShards??MAX_SHARDS;
   const order=ORDER[f.module??'']??[];
   const cards=open?order.map(a=>{
@@ -831,7 +1068,7 @@ export function roundView(x: Ctx): Raw {
     if(a==='CLOSE'&&st&&!st.ok)return '';
     return actionCard(a,D,x,L);
   }).filter(c=>c!==''):[];
-  const shardTopAct=D.interactive?.shardSettlement&&!r.terminal&&!r.halted&&!r.intent?shardSettlementHero(D.interactive.shardSettlement,D,x,L):'';
+  const shardTopAct=D.interactive?.shardSettlement&&!r.terminal&&!r.halted&&!r.intent&&!p?shardSettlementHero(D.interactive.shardSettlement,D,x,L):'';
   const allCards=shardTopAct?[shardTopAct,...cards]:cards;
   const ownerAddr=f.owner?x.ex.addrOfKey(f.owner):null;
   const genesisTx=r.receipts.find(t=>t.action==='GENESIS');
@@ -854,9 +1091,11 @@ export function roundView(x: Ctx): Raw {
     return raw>elapsedDaa+10n?raw-elapsedDaa:10n;
   };
   const remDaa=f.module==='sales'&&!D.a.CLOSE?.ok?salesRemainDaa():null;
-  const closeHint=f.module==='sales'&&!D.a.CLOSE?.ok
-    ?(remDaa===null?R.closeCountdownReading:`${R.closeWaitFallback}${L.format.daaDuration(remDaa)}`)
-    :(f.module==='sales'?R.closeReadyFallback:'');
+  const closeHint=cf?.stage==='collect_batch'
+    ?R.closeCollectingBanner(cf.collectedShards,cf.openedShards)
+    :(f.module==='sales'&&!D.a.CLOSE?.ok
+      ?(remDaa===null?R.closeCountdownReading:`${R.closeWaitFallback}${L.format.daaDuration(remDaa)}`)
+      :(f.module==='sales'?R.closeReadyFallback:''));
   const drawHint=f.module==='sealed'?drawReadiness(D,x):null;
   const statusBanner=drawHint
     ?html`<div class="notice round-countdown ${drawHint.ready?'ok':''}" role="status"><h3>${ic('clock')} ${drawHint.label}</h3><p>${drawHint.detail}</p>${drawHint.percent!==null?html`<progress max="100" value="${drawHint.percent}" aria-label="${drawHint.label}"></progress>`:''}</div>`
@@ -870,9 +1109,10 @@ export function roundView(x: Ctx): Raw {
   </div>`:(statusBanner?html`<div class="panel action-panel">${statusBanner}</div>`:(r.terminal?html`<div class="panel"><p class="muted" style="margin:0">${ph.label}${L.key==='zh-CN'?'：':': '}${L.actions.hintTerminal[r.terminal]??''}</p></div>`:''));
   const cp=compatOf(x,{profileId:r.profileId??meta?.profileId,protocolId:meta?.protocolId??r.protocolId??r.protocol});
   const roundProfileId=r.profileId??meta?.profileId??cp?.profileId??null;
-  const protoLabel=meta?.displayName??cp?.displayName??cp?.name??(isToken?`${tu} (${dAsset.kind})`:u);
   const showCap=!isParallel&&f.ticketCap>0&&f.ticketCap<65536;
   const starred=!!x.saved?.has(r.cid);
+  const rid=roundIdOf(r,disc);
+  const kcid=kaswinCidOf(r,disc);
   return html`
   <div class="round-shell">
   <div class="toolbar"><button class="btn sm" data-go2="explore">${ic('arrow')}${L.common.back}</button><span class="spacer"></span>
@@ -884,7 +1124,7 @@ export function roundView(x: Ctx): Raw {
       <span class="badge asset-badge">${tu}</span>
       ${D.preview?html`<span class="tag">${R.previewBadge}</span>`:''}
       <span class="spacer"></span>
-      <span class="small muted">#${hash(r.cid,{n:6,L})}</span>
+      ${rid!=null?html`<span class="tag mono">${R.roundNumberBadge(rid)}</span>`:html`<span class="small muted">#${hash(r.cid,{n:6,L})}</span>`}
     </div>
     <div class="hero-kpis">
       ${kpi(r.terminal?R.kpiSoldTotal:R.kpiCurrentPool,f.tickets!=null?html`${fmtAmt(BigInt(f.tickets)*price,D.asset)} <span class="small muted">${tu}</span>`:'—',f.tickets!=null?R.kpiPerTicket(fmtAmt(price,D.asset),tu):'')}
@@ -912,18 +1152,12 @@ export function roundView(x: Ctx): Raw {
       </dl>
       ${drawVerifySection(D,x,L)}
       <div style="margin-top:16px"><h4 style="margin:0 0 8px;font-size:13px">${R.tabTxs}</h4>${txTable(D,x,L)}</div>
-      <details class="adv-details" style="margin-top:12px"><summary class="small muted">${R.techSummary}</summary><dl class="kv" style="margin-top:8px">
-        <dt>${R.infoProtocol}</dt><dd>${protoLabel}</dd>
-        <dt>${R.infoProfile}</dt><dd>${roundProfileId?html`${hash(roundProfileId,{n:12,L})} <span class="tag kas">${L.common.compatible}</span>`:html`<span class="muted">—</span>`}</dd>
+      <details class="adv-details" data-dkey="round-tech" style="margin-top:12px"><summary class="small muted">${R.techSummary}</summary><dl class="kv" style="margin-top:8px">
+        ${kcid?html`<dt>${R.techKaswinCid}</dt><dd>${hash(kcid,{n:12,L})}</dd>`:html`<dt>${R.techFullCid}</dt><dd>${hash(r.cid,{n:12,L})}</dd>`}
+        ${rid!=null?html`<dt>${R.techRoundId}</dt><dd class="mono small">#${rid}</dd>`:''}
+        ${roundProfileId?html`<dt>${R.infoProfile}</dt><dd>${hash(roundProfileId,{n:12,L})} <span class="tag kas">${L.common.compatible}</span></dd>`:''}
         <dt>${isParallel?R.kpiActiveShards:R.kpiFrozenShards}</dt><dd>${isParallel?`${f.shards} / ${maxShards}`:L.format.shards(f.shards)}</dd>
-        <dt>${R.techDrawWait}</dt><dd>${R.techDrawWaitVal}</dd>
-        <dt>${R.techTimeout}</dt><dd>${R.techTimeoutVal}</dd>
-        <dt>${R.techTotalFees}</dt><dd>${kas(r.fees)} ${u}</dd>
-        <dt>${R.techFullCid}</dt><dd class="mono small">${r.cid}</dd>
-        ${roundProfileId?html`<dt>${R.infoFullProfile}</dt><dd class="mono small">${roundProfileId}</dd>`:''}
-        ${r.origin?html`<dt>${R.techOrigin}</dt><dd class="mono small" title="${R.techOriginTitle}">${shortHash(r.origin.transactionId,10,6)}:${r.origin.index}</dd>`:''}
-        ${r.manager?html`<dt>${R.techStateUtxo}</dt><dd class="mono small">${shortHash(r.manager.outpoint.transactionId,10,6)}:${r.manager.outpoint.index}</dd><dt>${R.techLocked}</dt><dd>${kas(r.manager.value)} ${u}</dd>`:''}
-        <dt>${R.techSource}</dt><dd>${r.source==='imported'?R.techSourceImported:R.techSourceLocal}</dd>
+        ${r.manager?html`<dt>${R.techStateUtxo}</dt><dd>${hash(r.manager.outpoint.transactionId,{n:10,link:x.ex.tx(r.manager.outpoint.transactionId),L})}<span class="mono small muted">:${r.manager.outpoint.index}</span></dd>`:''}
       </dl></details>`}
     </div>
   </div>
@@ -955,15 +1189,20 @@ export function mineView(x: Ctx): Raw {
       ${!w?html`<p class="muted small">${M.myRoundsConnect}</p>`:
         mineRounds.length?html`<div class="outs">${mineRounds.map(({item:i,tickets,created,won})=>{
           const tu=isTokenAsset(i.asset)?i.asset.symbol:u;
-          const poolText=i.f.tickets!=null?`${fmtAmt(BigInt(i.f.tickets)*i.f.ticketPrice,i.asset)} ${tu}`:`#${shortHash(i.r.cid,6,4)}`;
-          return html`<button class="out" data-open="${i.r.cid}" style="text-align:left;cursor:pointer"><span class="r">${localizePhase(i.ph,L).label}</span><span class="small"><b>${poolText}</b> <span class="muted mono">#${shortHash(i.r.cid,6,4)}</span></span><span class="v">${won?M.roleWon:tickets>0?M.roleMine(tickets):created?M.roleCreated:''}${i.f.tickets!=null?L.format.tickets(i.f.tickets):''}</span></button>`;
+          const rid=roundIdOf(i.r,x.discovered?.find(d=>d.cid===i.r.cid));
+          const idTag=rid!=null?`#${rid}`:`#${shortHash(i.r.cid,6,4)}`;
+          const poolText=i.f.tickets!=null?`${fmtAmt(BigInt(i.f.tickets)*i.f.ticketPrice,i.asset)} ${tu}`:idTag;
+          return html`<button class="out" data-open="${i.r.cid}" style="text-align:left;cursor:pointer"><span class="r">${localizePhase(i.ph,L).label}</span><span class="small"><b>${poolText}</b> <span class="muted mono">${idTag}</span></span><span class="v">${won?M.roleWon:tickets>0?M.roleMine(tickets):created?M.roleCreated:''}${i.f.tickets!=null?L.format.tickets(i.f.tickets):''}</span></button>`;
         })}</div>`
         :html`<p class="muted small">${M.myRoundsEmpty}</p>`}</div>
   </div>
   <div class="panel"><div class="row" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px"><h2 style="margin:0">${ic('check')} ${M.myTxsHeading}</h2><span class="spacer"></span>
     ${w?html`<button class="btn sm" data-act="checkPending" ${pendingCount&&!x.checkProgress&&!x.busy?'':'disabled'}>${x.checkProgress?x.checkProgress:M.checkPendingBtn(pendingCount)}</button>`:''}</div>
     ${!w?html`<p class="muted small">${M.myTxsConnect}</p>`:
-      txs.length?html`<div class="tablewrap"><table><tr><th>${M.colRound}</th><th>${R.txColStep}</th><th>${R.txColTx}</th><th>${R.txColStatus}</th><th>${R.txColFee}</th></tr>${txs.map(({cid,t})=>html`<tr><td class="mono"><a class="link" href="#/round/${cid}">${shortHash(cid,8,4)}</a></td><td>${actionTitle(t.action,L)}</td><td>${hash(t.txid,{n:8,link:x.ex.tx(t.txid),L})}</td><td>${t.finalized===false?html`<span class="badge t-violet">${R.txPendingBadge}</span>`:html`<span class="badge t-mint">${R.txAcceptedBadge}</span>`}</td><td class="mono">${feeText(t.feeSompi)}</td></tr>`)}</table></div>`
+      txs.length?html`<div class="tablewrap"><table><tr><th>${M.colRound}</th><th>${R.txColStep}</th><th>${R.txColTx}</th><th>${R.txColStatus}</th><th>${R.txColFee}</th></tr>${txs.map(({cid,t})=>{
+        const rid=roundIdOf(x.items.find(i=>i.r.cid===cid)?.r,x.discovered?.find(d=>d.cid===cid));
+        return html`<tr><td class="mono"><a class="link" href="#/round/${rid??cid}">${rid!=null?`#${rid}`:shortHash(cid,8,4)}</a></td><td>${actionTitle(t.action,L)}</td><td>${hash(t.txid,{n:8,link:x.ex.tx(t.txid),L})}</td><td>${t.finalized===false?html`<span class="badge t-violet">${R.txPendingBadge}</span>`:html`<span class="badge t-mint">${R.txAcceptedBadge}</span>`}</td><td class="mono">${feeText(t.feeSompi)}</td></tr>`;
+      })}</table></div>`
       :html`<p class="muted small">${M.myTxsEmpty}</p>`}</div>`;
 }
 
@@ -988,8 +1227,7 @@ export function helpBody(x?: Ctx): Raw {
       <dt>${Ru.execRewardLabel}</dt><dd>${Ru.execRewardValue(u)}</dd>
     </dl>
   </div>
-  <div class="notice warn" style="margin-bottom:12px"><b>${isMainnet?Ru.safetyBannerMainnet:Ru.safetyBannerTestnet}</b> ${Ru.safetyNoAudit}</div>
-  <details class="adv-details">
+  <details class="adv-details" data-dkey="rules-safety">
     <summary class="small muted">${Ru.safetyHeading} · ${Ru.compatHeading}</summary>
     <div class="adv-body">
       <ul class="small muted" style="line-height:1.8;margin:0;padding-left:18px">
@@ -1043,7 +1281,13 @@ export function settingsBody(x: Ctx): Raw {
   const missing=reported&&required.length?required.filter(p=>!reported.has(p.profileId)):null;
   const indexerHint=c.indexer===true
     ?(c.indexerStale?Dl.indexerStale:missing===null?Dl.indexerConnected:missing.length?Dl.indexerMissing(missing.map(p=>p.asset).join(L.listSep)):Dl.indexerAllCovered)
-    :(c.indexer===false?Dl.indexerFailed:Dl.indexerUnconfigured);
+    :(c.indexer===false?Dl.indexerFailed
+      :(c.node===true&&c.nodeCovenantIndex===true?Dl.indexerUnconfiguredNodeOk
+        :(c.node===true&&c.nodeCovenantIndex===false?Dl.indexerUnconfiguredNodeWarn:Dl.indexerUnconfigured)));
+  const indexerHintWarn=c.indexer!==true&&c.indexer!==false&&c.node===true&&c.nodeCovenantIndex===false;
+  const nodeCapSuffix=c.node===true
+    ?(c.nodeCovenantIndex===true?` · ${Dl.nodeIndexerFreeYes}`:(c.nodeCovenantIndex===false?` · ${Dl.nodeIndexerFreeNo}`:` · ${Dl.nodeIndexerFreeChecking}`))
+    :'';
   return html`<div class="settings-list">
       <div class="settings-row">
         <div><b>${Dl.curNetLabel(netLabel)}</b><div class="small muted">${isMainnet?Dl.curNetSubMainnet:Dl.curNetSubTestnet}</div></div>
@@ -1067,9 +1311,9 @@ export function settingsBody(x: Ctx): Raw {
       <div class="adv-body">
         <div class="form">
           <label class="field full">${Dl.nodesLabel(netLabel)}<textarea id="sNodes" rows="2" spellcheck="false" autocomplete="off" style="background:var(--panel);border:1px solid var(--line2);border-radius:10px;padding:10px 12px;width:100%">${x.S.nodes}</textarea>
-            <small>${c.node===true?Dl.nodeConnected(c.nodeUrl??''):c.node===false?Dl.nodeConnectFailed:Dl.nodeNotConnected}</small></label>
+            <small id="sNodeHint">${c.node===true?`${Dl.nodeConnected(c.nodeUrl??'')}${nodeCapSuffix}`:c.node===false?Dl.nodeConnectFailed:Dl.nodeNotConnected}</small></label>
           <label class="field full">${Dl.indexerLabel}<input id="sIndexer" value="${x.S.indexer}" spellcheck="false" autocomplete="off" placeholder="${Dl.indexerPlaceholder(x.net.key)}">
-            <small>${indexerHint}</small></label>
+            <small id="sIndexerHint" class="${indexerHintWarn?'warn-text':''}">${indexerHint}</small></label>
         </div>
         <div class="btnrow"><button type="button" class="btn sm" data-act="testConn">${ic('refresh')}${Dl.testConnBtn}</button><button type="button" class="btn sm" data-act="resetConn">${Dl.resetConnBtn}</button><button type="button" class="btn sm pri" data-act="applyConn">${L.common.save}</button></div>
         <p class="err" id="sErr" role="alert"></p><div id="sProbe" style="display:grid;gap:8px"></div>
@@ -1094,6 +1338,7 @@ export function confirmBody(x: ConfirmCtx): Raw {
   const tokenDelta=(isRefundForOther||isPayoutSelfForOther)?null
     :(rawTokenDelta&&winnerOut?{...rawTokenDelta,amount:rawTokenDelta.amount+(winnerOut.tokenAmount??0n)}:rawTokenDelta);
   const depositDelta=(rv.assetDeltas??[]).find(d=>d.asset.kind==='KAS'&&d.role==='REFUNDABLE_DEPOSIT'&&d.amount<0n)??null;
+  const reserveDelta=(rv.assetDeltas??[]).find(d=>d.asset.kind==='KAS'&&d.role==='COLLECT_RESERVE'&&d.amount<0n)??null;
   const authorized=rv.inputs.filter(i=>i.kind.includes('需签名')||i.kind.toLowerCase().includes('signed')).reduce((n,i)=>n+i.value,0n);
   const received=rv.outputs.filter(o=>o.mine||(!o.covenant&&o.script===mine)).reduce((n,o)=>n+o.value,0n);
   const net=received-authorized,pay=net<0n;
@@ -1108,7 +1353,9 @@ export function confirmBody(x: ConfirmCtx): Raw {
     CLAIM_REFUND:Dl.confirmTokenDestRefund,
   };
   const tokenHint=subAct?(subAct==='PAYOUT_EXECUTOR'&&winnerOut?Dl.confirmTokenDestExecWinner:tokenDestMap[subAct]??''):'';
-  const depositHint=subAct==='OPEN_SHARD'?Dl.confirmDepositHintShard:Dl.confirmDepositHintMgr;
+  const depositHint=subAct==='OPEN_SHARD'
+    ?(depositDelta&&(-depositDelta.amount)<=200_000_000n?Dl.confirmDepositHintShardKas:Dl.confirmDepositHintShard)
+    :Dl.confirmDepositHintMgr;
   const nonRefundHint=subAct==='GENESIS'?Dl.confirmNonRefundGenesis
     :(subAct==='PAYOUT_EXECUTOR'||subAct==='PAYOUT_SELF')?Dl.confirmNonRefundPayout
     :subAct==='CLAIM_REFUND'?Dl.confirmNonRefundRefund
@@ -1137,7 +1384,7 @@ export function confirmBody(x: ConfirmCtx): Raw {
   const rolloverOutputs=rv.outputs.filter(o=>!!o.rollover&&!(!!o.mine||(!o.covenant&&o.script===mine)));
   const netSign=net===0n?'':(pay?'-':'+');
   const otherTokAsset: AssetDescriptor|null=otherTokenOut?{kind:'KCC20',symbol:otherTokenOut.tokenSymbol??fallbackTokenSym,decimals:otherTokenOut.tokenDecimals??6,tokenCovenantId:null}:null;
-  const hasExtraKasBreakdown=!!depositDelta||returnedDeposit>0n||paidNonRefundable>0n;
+  const hasExtraKasBreakdown=!!depositDelta||!!reserveDelta||returnedDeposit>0n||paidNonRefundable>0n;
   const showFeeRow=!isMultiTx||hasExtraKasBreakdown;
   return html`<p style="margin:0 0 12px;font-weight:600">${x.planText}</p>
     <div class="confirm-summary">
@@ -1145,6 +1392,7 @@ export function confirmBody(x: ConfirmCtx): Raw {
       ${otherTokenOut&&otherTokAsset?html`<div class="sum ${tokenDelta?'sum-sub':''}"${tokenDelta?'':html` style="border-top:0"`}><span class="sum-label"><span>${otherTokenOut.role==='WINNER'?Dl.confirmOtherWinner:Dl.confirmOtherBuyer}</span><span class="sum-hint">${otherTokenOut.role==='WINNER'?Dl.confirmOtherWinnerHint:Dl.confirmOtherBuyerHint}</span></span><span class="mono" style="${tokenDelta?'':'font-size:16px;color:var(--muted)'}">${fmtAmt(otherTokenOut.tokenAmount!,otherTokAsset)} ${otherTokAsset.symbol}</span></div>`:''}
       <div class="sum"${tokenDelta||otherTokenOut?'':html` style="border-top:0"`}><span class="sum-label"><span>${isMultiTx?Dl.confirmMultiNet(u):(pay?Dl.confirmPay:Dl.confirmReceive)}</span>${isMultiTx&&!hasExtraKasBreakdown?html`<span class="sum-hint">${Dl.confirmFeeHint}</span>`:''}</span><span class="mono" style="font-size:16px;color:${pay?'var(--text)':'var(--kas-ink)'}">${isMultiTx?netSign:''}${pay?kas(-net):kas(net)} ${u}</span></div>
       ${depositDelta?html`<div class="sum sum-sub"><span class="sum-label"><span>${Dl.confirmDepositLocked}</span><span class="sum-hint">${depositHint}</span></span><span class="mono">-${kas(-depositDelta.amount)} ${u}</span></div>`:''}
+      ${reserveDelta?html`<div class="sum sum-sub"><span class="sum-label"><span>${Dl.confirmCollectReserve}</span><span class="sum-hint">${Dl.confirmCollectReserveHint}</span></span><span class="mono">-${kas(-reserveDelta.amount)} ${u}</span></div>`:''}
       ${returnedDeposit>0n?html`<div class="sum sum-sub"><span class="sum-label"><span>${Dl.confirmDepositReturned}</span><span class="sum-hint">${Dl.confirmDepositReturnedHint}</span></span><span class="mono" style="color:var(--kas-ink)">+${kas(returnedDeposit)} ${u}</span></div>`:''}
       ${paidNonRefundable>0n?html`<div class="sum sum-sub"><span class="sum-label"><span>${Dl.confirmNonRefundable}</span><span class="sum-hint">${nonRefundHint}</span></span><span class="mono">-${kas(paidNonRefundable)} ${u}</span></div>`:''}
       ${showFeeRow?html`<div class="sum ${isMultiTx?'sum-sub':''}"><span class="sum-label"><span>${isMultiTx?Dl.confirmFeeSub:Dl.confirmFee}</span>${isMultiTx?html`<span class="sum-hint">${Dl.confirmFeeHint}</span>`:''}</span><span class="mono">${isMultiTx?'-':''}${kas(rv.fee)} ${u}</span></div>`:''}

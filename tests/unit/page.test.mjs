@@ -5,7 +5,6 @@ import {mkdtempSync,rmSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {buildKaswin,checkGraph} from '../../build/build.mjs';
-import {TN10_PROFILE_ID} from '../../scripts/contract/protocol.mjs';
 
 const out=mkdtempSync(join(tmpdir(),'kaswin-build-'));
 process.on('exit',()=>rmSync(out,{recursive:true,force:true}));
@@ -21,25 +20,25 @@ test('build writes index.html and build-manifest.json to the selected directory 
   const after=existsSync(new URL('../../dist/index.html',import.meta.url))?sha(readFileSync(new URL('../../dist/index.html',import.meta.url))):null;
   assert.equal(after,mainBefore);
 });
-test('page defaults to mainnet with TN10 switch, fixed Profile and UNVALIDATED evidence boundary; never claims full validation',()=>{
-  assert.match(html,/Kaspa 主网/);assert.match(html,/UNVALIDATED/);assert.ok(html.includes(TN10_PROFILE_ID)&&manifest.profileId===TN10_PROFILE_ID);
-  assert.equal(manifest.evidence,'UNVALIDATED');assert.doesNotMatch(html,/已全部验证|fully validated|已通过全部验证/i);
-  assert.equal(manifest.mode,'mainnet');assert.equal(manifest.network,'mainnet');
-  assert.equal(manifest.capabilities.mainnetTrading,true);assert.equal(manifest.capabilities.tn10Trading,true);
-  assert.equal(manifest.capabilities.memoryWallet,false);assert.equal(manifest.capabilities.networkSwitch,true);
-  assert.ok(Array.isArray(manifest.compatibleProfiles)&&manifest.compatibleProfiles.length>=2);
-  assert.equal(manifest.compatibleProfiles.find(p=>p.protocolId==='rolling-v1')?.profileId,TN10_PROFILE_ID);
-  assert.match(manifest.compatibleProfiles.find(p=>p.protocolId==='kusdt-v2')?.profileId??'',/^[0-9a-f]{64}$/);
+test('page defaults to TN10 with mainnet switch, fixed Profile and UNVALIDATED evidence boundary; never claims full validation',()=>{
+  assert.match(html,/Testnet 10/);assert.match(html,/UNVALIDATED/);assert.match(manifest.profileId,/^[0-9a-f]{64}$/);assert.ok(html.includes(manifest.profileId));
+  assert.equal(manifest.evidence,'TN10_VERIFIED_UNAUDITED');assert.doesNotMatch(html,/已全部验证|fully validated|已通过全部验证/i);
+  assert.equal(manifest.mode,'tn10');assert.equal(manifest.network,'testnet-10');
+  assert.equal(manifest.capabilities.mainnetTrading,false);assert.equal(manifest.capabilities.tn10Trading,true);
+  assert.equal(manifest.capabilities.memoryWallet,true);assert.equal(manifest.capabilities.networkSwitch,true);
+  assert.deepEqual(manifest.compatibleProfiles.map(p=>p.protocolId),['kaswin-v3']);
+  assert.equal(manifest.compatibleProfiles[0].profileId,manifest.profileId);
   assert.match(html,/id="netBtn"/);
 });
-test('tn10 mode builds with testnet-10 default network',async()=>{
-  const tn10Out=mkdtempSync(join(tmpdir(),'kaswin-build-tn10-'));
+test('mainnet mode builds with mainnet default network',async()=>{
+  const mainOut=mkdtempSync(join(tmpdir(),'kaswin-build-mainnet-'));
   try{
-    const {manifest:m}=await buildKaswin({outDir:tn10Out,mode:'tn10'});
-    assert.equal(m.mode,'tn10');assert.equal(m.network,'testnet-10');
-    assert.equal(m.capabilities.mainnetTrading,false);assert.equal(m.capabilities.tn10Trading,true);
+    const {manifest:m}=await buildKaswin({outDir:mainOut,mode:'mainnet'});
+    assert.equal(m.mode,'mainnet');assert.equal(m.network,'mainnet');
+    assert.equal(m.capabilities.mainnetTrading,true);assert.equal(m.capabilities.tn10Trading,true);
+    assert.equal(m.capabilities.memoryWallet,false);
     assert.equal(m.capabilities.networkSwitch,true);
-  }finally{rmSync(tn10Out,{recursive:true,force:true});}
+  }finally{rmSync(mainOut,{recursive:true,force:true});}
 });
 test('CSP hash matches the inline script, and GitHub navigation is the only external link in the shell',()=>{
   const m=/script-src 'sha256-([^']+)'/.exec(html);assert.ok(m);
@@ -79,7 +78,7 @@ test('shipped bundle keeps the key hygiene hooks: password input, wallet wipe on
   assert.doesNotMatch(script,/localStorage\.setItem\([^)]*(secret|private|wKey)/i);
   // user-facing page: the footer profile id is in the static HTML, outside the script
   const shell=html.replace(script,'');
-  assert.doesNotMatch(shell,/class="exp-bar"/);assert.ok(shell.includes(`id="profileId">${TN10_PROFILE_ID}<`));
+  assert.doesNotMatch(shell,/class="exp-bar"/);assert.ok(shell.includes(`id="profileId">${manifest.profileId}<`));
   assert.ok(!shell.includes('data-go="protocol"'),'Rules must be removed from top navigation');
   for(const id of ['view','toasts','modal','mTitle','mBody','mFoot','mClose','nodeChip','walletBtn','settingsBtn','menuBtn','menuDrawer','footHelpBtn','githubBtn'])assert.ok(shell.includes(`id="${id}"`),id);
   assert.ok(!shell.includes('id="helpBtn"'));

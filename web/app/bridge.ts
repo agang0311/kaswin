@@ -1,7 +1,7 @@
 /** Typed facade over the generic platform and protocol-registry modules used by web/.
  * Concrete covenant implementations are NEVER imported here — web/ talks strictly through ProtocolRegistryLike. */
 import {readDrawProgress as readDrawProgressJs} from '../../scripts/round/draw-progress.mjs';
-import {createController as controllerJs} from '../../scripts/round/controller.mjs';
+import {createControllerCore as controllerJs} from '../../scripts/round/controller-core.mjs';
 import {openRoundStore as openStoreJs, RoundStore as RoundStoreJs} from '../../scripts/store/round-store.mjs';
 import {MAX_TICKETS as MAX_TICKETS_JS, hex as hexJs, unhex as unhexJs} from '../../scripts/core.mjs';
 import {commonUtxos as utxosJs, getAssetUtxos as assetUtxosJs} from '../../scripts/chain/chain.mjs';
@@ -11,15 +11,18 @@ import {
   formatAssetAmount as formatAssetJs,
   kasAsset as kasAssetJs,
 } from '../../scripts/protocols/registry.mjs';
-import {buildProtocolRegistryFromBundles as buildInstalledJs} from '../../scripts/protocols/installed.mjs';
+import {
+  buildProtocolRegistryFromBundles as buildInstalledJs,
+  inflateProtocolBundles as inflateBundlesJs,
+} from '../../scripts/protocols/installed-v3.mjs';
 import {
   matchBuyReceiptAuto as matchBuyJs,
   matchRefundReceiptAuto as matchRefundJs,
   shardRefundReceiptsAuto as shardRefundsJs,
 } from '../../scripts/protocols/receipts.mjs';
 import {pubkeyToAddress as addressJs, addressToSpk as addressToSpkJs, spkToAddress as spkToAddressJs} from '../../scripts/wallet/address.mjs';
-import {connectNetwork as connectNetworkJs, connectTN10 as connectTN10Js, nodeFeeRate as nodeFeeRateJs, mempoolSpentOutpoints as mempoolSpentJs} from '../../scripts/round/prepare.mjs';
-import {createIndexerClient as indexerClientJs} from '../../scripts/round/indexer-client.mjs';
+import {connectNetwork as connectNetworkJs, connectTN10 as connectTN10Js, nodeFeeRate as nodeFeeRateJs, mempoolSpentOutpoints as mempoolSpentJs, probeNodeIndexerFreeSupport as probeNodeCapsJs, probeUrlIndexerFreeSupport as probeUrlCapsJs} from '../../scripts/round/network.mjs';
+import {createIndexerClient as indexerClientJs} from '../../scripts/round/indexer-http.mjs';
 import type {
   AssetDescriptor,
   Controller,
@@ -50,6 +53,8 @@ export const defaultSequentialCreateSpec = (net?: NetInfo | null, opts?: {protoc
   (defaultCreateSpecJs as (...a: unknown[]) => ProtocolCreateSpec)(net ?? null, opts);
 export const createProtocolRegistry = (adapters: ProtocolAdapterLike[], opts?: {defaultCreateProfileId?: string; defaultUiCreateId?: string}): ProtocolRegistryLike =>
   (registryJs as (...a: unknown[]) => ProtocolRegistryLike)(adapters, opts);
+export const inflateProtocolBundles = (bundles: unknown[]): Promise<unknown[]> =>
+  (inflateBundlesJs as (b: unknown[]) => Promise<unknown[]>)(bundles);
 export const buildProtocolRegistryFromBundles = (bundles: unknown[], opts?: {defaultCreateProfileId?: string; defaultUiCreateId?: string}): ProtocolRegistryLike =>
   (buildInstalledJs as (b: unknown[], o?: unknown) => ProtocolRegistryLike)(bundles, opts);
 export const matchBuyReceiptAuto = (sh: ShardView, rec: ShardRecordView, r: Round, shards: ShardView[] | null | undefined, parallel?: boolean): Receipt | null =>
@@ -65,6 +70,11 @@ export const connectNetwork = (urls: string[], net: NetInfo): Promise<RpcLike & 
 export const connectTN10 = (urls: string[]): Promise<RpcLike & {close?(): void}> => (connectTN10Js as unknown as (u: string[]) => Promise<RpcLike & {close?(): void}>)(urls);
 export const nodeFeeRate = (rpc: RpcLike): Promise<string> => (nodeFeeRateJs as (r: unknown) => Promise<string>)(rpc);
 export const mempoolSpentOutpoints = (rpc: RpcLike, address: string): Promise<Set<string>> => (mempoolSpentJs as (r: unknown, a: string) => Promise<Set<string>>)(rpc, address);
+export type NodeIndexerFreeCaps = {covenantIndex: boolean; txByAccepting: boolean; reason: string};
+export const probeNodeIndexerFreeSupport = (rpc: RpcLike, opts?: {daa?: bigint | number | null; timeoutMs?: number}): Promise<NodeIndexerFreeCaps> =>
+  (probeNodeCapsJs as (r: unknown, o?: unknown) => Promise<NodeIndexerFreeCaps>)(rpc, opts);
+export const probeUrlIndexerFreeSupport = (url: string, opts: {net: NetInfo; daa?: bigint | number | null; timeoutMs?: number}): Promise<NodeIndexerFreeCaps> =>
+  (probeUrlCapsJs as (u: string, o?: unknown) => Promise<NodeIndexerFreeCaps>)(url, opts);
 export const hexBytes = (b: Uint8Array): string => (hexJs as (b: Uint8Array) => string)(b);
 export const unhexBytes = (s: string, len?: number): Uint8Array => (unhexJs as (s: string, l?: number) => Uint8Array)(s, len);
 export const createIndexerClient = (opts: {baseUrl: string; networkId?: string; genesisHash?: string; profileId?: string; profileIds?: string[]}): {

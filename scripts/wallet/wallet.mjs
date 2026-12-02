@@ -114,7 +114,7 @@ export function publicRecipient(address,{prefix=PREFIX}={}) {
   const key=hex(payload);
   return Object.freeze({kind:'public',canSign:false,address:pubkeyToAddress(key,prefix),key,spk:p2pk(key),
     capabilities:Object.freeze({supportsCovenantTxV1:false,selectiveSigning:false}),closed:false,close(){},
-    async sign(draft){check(draft.authorizedInputIndices.length===0,'PERMISSIONLESS_SIGNATURE_SCOPE');}});
+    async sign(draft){check(draft.authorizedInputIndices.length===0&&!(draft.scriptInputs?.length),'PERMISSIONLESS_SIGNATURE_SCOPE');}});
 }
 /** Verify EVERY ordinary-input and script-input signature of a signed draft (SIGHASH_ALL). */
 export async function verifyOrdinarySignatures(draft) {
