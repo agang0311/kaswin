@@ -65,7 +65,7 @@ export function typeCheckPage() {
 
 export async function buildKaswin({
   outDir = path.join(root, 'dist'),
-  mode = 'tn10',
+  mode = 'mainnet',
   defaults = {},
 } = {}) {
   assert.ok(mode === 'mainnet' || mode === 'tn10', 'Rolling supports --mode=mainnet or --mode=tn10');
@@ -204,7 +204,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   assert.ok(args.every(allowed), 'Usage: node build/build.mjs [--mode=mainnet|tn10] [--out-dir=<dir>] [--mainnet-indexer=<url>] [--tn10-indexer=<url>] [--mainnet-node=<url>] [--tn10-node=<url>]');
   const {manifest, outDir} = await buildKaswin({
     outDir: out ? path.resolve(out.slice(10)) : undefined,
-    mode: mode ? mode.slice(7) : 'tn10',
+    mode: mode ? mode.slice(7) : 'mainnet',
     defaults: {
       mainnetNode: flag('mainnet-node'),
       tn10Node: flag('tn10-node'),

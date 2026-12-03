@@ -13,6 +13,20 @@ When a release **adds, changes, or drops** any compatible contract profile:
 
 ---
 
+## [v0.1.4.1] - 2026-12-03
+
+### Compatible Contract Profiles
+
+| Protocol | Asset | Contract Profile ID | Notes |
+|---|---|---|---|
+| `kaswin-v3` | `KAS` / `TKAS` & KCC-20 | `5f0e4e3e5070602d1166c01c9b0482b78f1f96c2d9ff8be1070b3068630eca1c` | Unchanged from `v0.1.4` |
+
+### Fixed
+- **Default Mainnet Build Mode (`build/build.mjs`, `.github/workflows/release.yml`, `tests/unit/page.test.mjs`)**: Restored the default `buildKaswin` / CLI mode to `'mainnet'` so `npm run build` (used by Cloudflare Pages and GitHub Releases) ships with `mode: "mainnet"` and `capabilities.mainnetTrading: true` instead of read-only Mainnet (`mode: "tn10"`). Hardened the GitHub Actions release gate to require `mode === 'mainnet'` and `capabilities.mainnetTrading === true`.
+- **Submission Error Diagnostics (`scripts/release-safety.mjs`, `scripts/round/controller-core.mjs`)**: Attached explicit `code`/`safeCode` (`READ_ONLY_CANDIDATE`) to `requireTradingRelease` errors and included sanitized error messages in `customLifecycle` submission failure logs.
+
+---
+
 ## [v0.1.4] - 2026-12-03
 
 ### Compatible Contract Profiles

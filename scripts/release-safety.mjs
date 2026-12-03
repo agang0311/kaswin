@@ -17,9 +17,9 @@ export const tradingEnabledFor = net => net?.key === 'mainnet' ? MAINNET_TRADING
 export function requireTradingRelease(net = null) {
   if (tradingEnabledFor(net)) return;
   if (net?.key === 'mainnet') {
-    throw new Error('READ_ONLY_CANDIDATE: 本页主网为只读模式，禁止签名和提交。Mainnet is read-only in this build; signing and submission are disabled. 可以浏览与复验，但不能在本页签名或提交主网交易。');
+    throw Object.assign(new Error('READ_ONLY_CANDIDATE: 本页主网为只读模式，禁止签名和提交。Mainnet is read-only in this build; signing and submission are disabled. 可以浏览与复验，但不能在本页签名或提交主网交易。'), {code: 'READ_ONLY_CANDIDATE', safeCode: 'READ_ONLY_CANDIDATE'});
   }
-  throw new Error('READ_ONLY_CANDIDATE: 本页为只读模式，禁止签名和提交。This build is read-only; signing and submission are disabled.');
+  throw Object.assign(new Error('READ_ONLY_CANDIDATE: 本页为只读模式，禁止签名和提交。This build is read-only; signing and submission are disabled.'), {code: 'READ_ONLY_CANDIDATE', safeCode: 'READ_ONLY_CANDIDATE'});
 }
 
 // Runtime-only CLI capability. Never serialized, read from global flags, or accepted in a browser.

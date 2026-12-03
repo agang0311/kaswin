@@ -752,7 +752,8 @@ export function createControllerCore({profile,registry=null,roundStore,connect=(
             else if(k.kind==='ORPHAN')log('warn','节点找不到这笔交易依赖的上一笔交易（尚未传到该节点）；这笔没有被节点收下');
           }
           intent.errorCode=codeOf(e);
-          log('error',`提交${status==='UNSENT'?'未发出':status==='REJECTED'?'被节点拒绝':'结果未知'}：${codeOf(e)}（状态 ${status}）`);
+          const msg=e?.message&&e.message!==codeOf(e)&&!/key|secret|private/i.test(e.message)?` — ${String(e.message).slice(0,160)}`:'';
+          log('error',`提交${status==='UNSENT'?'未发出':status==='REJECTED'?'被节点拒绝':'结果未知'}：${codeOf(e)}（状态 ${status}）${msg}`);
         }
         await setIntentStatus(p.cid,intent,status);
         return status;

@@ -33,7 +33,7 @@ jobs:
       - name: Collect release files
         run: |
           set -euo pipefail
-          node -e "const m=require('./dist/build-manifest.json'); if (!['mainnet','tn10'].includes(m.mode) || !m.capabilities?.tn10Trading || !Array.isArray(m.compatibleProfiles) || !m.compatibleProfiles.length) process.exit(1)"
+          node -e "const m=require('./dist/build-manifest.json'); if (m.mode !== 'mainnet' || !m.capabilities?.mainnetTrading || !m.capabilities?.tn10Trading || !Array.isArray(m.compatibleProfiles) || !m.compatibleProfiles.length) process.exit(1)"
           mkdir release
           cp dist/index.html release/kaswin.html
           cp dist/kaspire-wc.js release/kaspire-wc.js
