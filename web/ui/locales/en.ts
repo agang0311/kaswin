@@ -820,6 +820,14 @@ export const EN: Locale = defineLocale({
       'Randomness boundary: draws use the target block hash 100 DAA after sealing so neither the frontend nor the creator can bias results; for very large pools, however, a miner who mines the target block could theoretically forfeit the block reward to withhold and reroll.',
       `Confirmation authority: acceptance is determined strictly by ${netLabel} node selected-chain verification.`,
     ],
+    whTitle: 'Block-withholding probability model',
+    whBlockShare: 'Miner candidate block share (q)',
+    whTicketShare: 'Miner ticket share (p)',
+    whNormalWin: 'Normal win rate',
+    whAttackWin: 'Withholding win rate',
+    whRelLift: 'Relative win-rate lift',
+    whAvgDrop: 'Avg. withheld blocks',
+    whNote: 'Excludes DAG propagation delay, private branches, reorgs, and block-reward cost. Candidate block share does not directly equal Kaspa network hashrate share.',
   },
 
   dialogs: {

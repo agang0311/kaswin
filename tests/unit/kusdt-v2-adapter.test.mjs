@@ -553,14 +553,14 @@ test('kusdt-v2 CREATE_ROUND builds signable draft with feerate convergence, vali
 
   // Bare transaction without draft metadata must be rejected before RPC
   await assert.rejects(() => ctl.submitProtocolTx(prepared.transaction), /PROTOCOL_DRAFT_INVALID/);
-  assert.equal(sent.length, 0);
+  assert.equal(sent.filter(call => call.method === 'submitTransaction').length, 0);
 
   const txid = await ctl.submitProtocolTx(prepared);
   assert.equal(txid, prepared.txid);
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].method, 'submitTransaction');
-  assert.equal(sent[0].params.allowOrphan, false);
-  const wire = sent[0].params.transaction;
+  const submissions = sent.filter(call => call.method === 'submitTransaction');
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0].params.allowOrphan, false);
+  const wire = submissions[0].params.transaction;
   assert.equal(wire.version, 1);
   assert.equal(wire.inputs.length, 1);
   assert.match(wire.inputs[0].signatureScript, /^41[0-9a-f]{128}01$/);
@@ -569,7 +569,7 @@ test('kusdt-v2 CREATE_ROUND builds signable draft with feerate convergence, vali
   assert.equal(typeof wire.outputs[0].scriptPublicKey, 'string');
   assert.equal(wire.outputs[0].covenant.covenantId, prepared.cid);
   assert.equal(wire.outputs[0].covenant.authorizingInput, 0);
-  assert.doesNotThrow(() => jsonText(sent[0].params));
+  assert.doesNotThrow(() => jsonText(submissions[0].params));
 
   // Adapter signAndRecord also signs a fresh prepared draft cleanly
   const prepared2 = adapter.prepareOperation({

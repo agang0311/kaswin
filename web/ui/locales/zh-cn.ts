@@ -820,6 +820,14 @@ export const ZH_CN: Locale = defineLocale({
       '随机性边界：开奖依赖封盘后 100 DAA 的链上目标区块哈希，平台与发起人无法干预；但在超高额奖池下，恰好挖出目标块的矿工理论上存在放弃区块奖励以重掷结果的博弈动机。',
       `交易确认基准：交易是否被接受只以 ${netLabel} 节点选中链上的复核结果为准。`,
     ],
+    whTitle: '弃块攻击概率模型',
+    whBlockShare: '矿工候选出块占比 (q)',
+    whTicketShare: '矿工持有彩票比例 (p)',
+    whNormalWin: '正常中奖率',
+    whAttackWin: '攻击中奖率',
+    whRelLift: '中奖概率相对提升',
+    whAvgDrop: '平均丢弃候选区块数',
+    whNote: '不包含 DAG 延迟广播、私有分支、重组及攻击成本。候选出块占比不能直接等同于 Kaspa 全网算力占比。',
   },
 
   dialogs: {

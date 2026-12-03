@@ -5,7 +5,7 @@ import {errText,errCode,phaseOf,ACTION_INFO} from '../../web/ui/messages.ts';
 import {makeShare,parseShare,MAX_SHARE_TEXT} from '../../web/app/share.ts';
 import {ACTIONS} from '../../scripts/round/round.mjs';
 import {drawReadiness} from '../../web/ui/draw-readiness.ts';
-import {exploreView,createView,roundView,mineView,rulesView,walletBody,settingsBody,confirmBody,parseCreate,qtyCost,buyReceiptForRound,refundReceiptForRound,MAX_TICKET_CAP,VERIFIED_TICKET_CAP} from '../../web/ui/views.ts';
+import {exploreView,createView,roundView,mineView,rulesView,helpBody,calcWithholdingModel,walletBody,settingsBody,confirmBody,parseCreate,qtyCost,buyReceiptForRound,refundReceiptForRound,MAX_TICKET_CAP,VERIFIED_TICKET_CAP} from '../../web/ui/views.ts';
 import {TN10_ROLLING_REGISTRY} from '../../scripts/contract/protocol.mjs';
 import {MAINNET} from '../../scripts/chain/mainnet.mjs';
 import {TN10} from '../../scripts/chain/tn10.mjs';
@@ -253,6 +253,28 @@ test('mine / rules / dialogs render, never claim full validation, and show no ke
   const exploreMissing=exploreView(ctx({net:MAINNET,compatibleProfiles:compatProfiles,conn:{node:true,indexer:true,indexerStale:false,indexerProfiles:[{protocolId:'rolling-v1',profileId:hex('a')}]}})).s;
   assert.match(exploreMissing,/当前索引尚未收录 kUSDT/);
   assert.ok(!settingsBody(ctx()).s.includes('sSvc'));
+});
+
+test('withholding model: formatted probabilities and input boundaries',()=>{
+  assert.deepEqual(calcWithholdingModel(10,50),{qPct:10,pPct:50,normalPct:'50.00',attackPct:'52.63',liftPct:'5.26',avgDrop:'0.053'});
+  assert.deepEqual(calcWithholdingModel(0,50),{qPct:0,pPct:50,normalPct:'50.00',attackPct:'50.00',liftPct:'0.00',avgDrop:'0.000'});
+  assert.deepEqual(calcWithholdingModel(-10,100),{qPct:0,pPct:99,normalPct:'99.00',attackPct:'99.00',liftPct:'0.00',avgDrop:'0.000'});
+  assert.deepEqual(calcWithholdingModel(100,0),{qPct:50,pPct:1,normalPct:'1.00',attackPct:'1.98',liftPct:'98.02',avgDrop:'0.980'});
+});
+
+test('rules and help render the withholding controls and default results in both languages',()=>{
+  const cases=[
+    {L:ZH_CN,lang:'zh-CN',labels:['弃块攻击概率模型','矿工候选出块占比 (q)','矿工持有彩票比例 (p)','正常中奖率','攻击中奖率','中奖概率相对提升','平均丢弃候选区块数']},
+    {L:EN,lang:'en',labels:['Block-withholding probability model','Miner candidate block share (q)','Miner ticket share (p)','Normal win rate','Withholding win rate','Relative win-rate lift','Avg. withheld blocks']},
+  ];
+  for(const {L,lang,labels} of cases)for(const view of [rulesView,helpBody]){
+    const out=view(ctx({L,lang})).s;
+    for(const label of labels)assert.ok(out.includes(label),`${lang}: ${label}`);
+    assert.match(out,/<input id="whQ"[^>]*type="range"[^>]*min="0" max="50" step="1" value="10"/);
+    assert.match(out,/<input id="whP"[^>]*type="range"[^>]*min="1" max="99" step="1" value="50"/);
+    for(const [id,value] of [['whQVal','10%'],['whPVal','50%'],['whNormVal','50.00%'],['whAtkVal','52.63%'],['whLiftVal','+5.26%'],['whDropVal','0.053']])
+      assert.equal(out.match(new RegExp(`id="${id}"[^>]*>([^<]*)<`))?.[1],value,`${lang}: ${id}`);
+  }
 });
 
 test('settings: node covenant index capability and unconfigured indexer hints in both languages',()=>{

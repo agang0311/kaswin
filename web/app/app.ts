@@ -34,7 +34,7 @@ import {formatTkas,formatTkasFixed,shortHash} from '../ui/format.mjs';
 import {TN10_PROFILE_ID} from '../../scripts/contract/protocol.mjs';
 import {$,put,html,ic,toast,copyText,download,modal,closeModal,lockModal,initModal,modalOpen} from '../ui/ui.ts';
 import {ACTION_INFO,actionTitle,errText,errCode,phaseOf} from '../ui/messages.ts';
-import {exploreView,createView,roundView,roundToolsBody,mineView,helpBody,walletBody,settingsBody,confirmBody,parseCreate,qtyCost,qtyError,paintShardCanvases} from '../ui/views.ts';
+import {exploreView,createView,roundView,roundToolsBody,mineView,helpBody,walletBody,settingsBody,confirmBody,parseCreate,qtyCost,qtyError,paintShardCanvases,syncWithholdingModel} from '../ui/views.ts';
 import {drawReadiness} from '../ui/draw-readiness.ts';
 import {pickRandomBuyShard,isShardUtxoConflict,shouldWarnShardCongestion} from './buy-shard.ts';
 import type {Raw} from '../ui/ui.ts';
@@ -1737,6 +1737,8 @@ function bind() {
   $('view').addEventListener('click',onClick);$('view').addEventListener('input',onInput);$('view').addEventListener('change',onInput);
   $('view').addEventListener('keydown',ev=>{const el=(ev.target as HTMLElement).closest?.<HTMLElement>('[data-open],[data-indexed]');if((ev.key==='Enter'||ev.key===' ')&&el){ev.preventDefault();if(el.dataset.open)go('round',el.dataset.open);else if(el.dataset.indexed)go('round',el.dataset.indexed);}});
   $('modal').addEventListener('click',onClick);
+  const onModalInput=(ev: Event)=>{const id=(ev.target as HTMLInputElement)?.id;if(id==='whQ'||id==='whP')syncWithholdingModel($('modal'));};
+  $('modal').addEventListener('input',onModalInput);$('modal').addEventListener('change',onModalInput);
   const setMenuOpen=(open: boolean)=>{
     const btn=document.getElementById('menuBtn'),drawer=document.getElementById('menuDrawer'),back=document.getElementById('menuBackdrop');
     if(!btn||!drawer||!back)return;

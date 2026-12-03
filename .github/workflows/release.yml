@@ -71,19 +71,36 @@ jobs:
 
           const prevProfiles = {};
           if (prevTag) {
-            const prevRolling = git('show', `${prevTag}:contracts/pins.json`);
-            if (prevRolling) {
-              try {
-                const pid = JSON.parse(prevRolling).profileId;
-                if (pid) prevProfiles['rolling-v1'] = pid;
-              } catch {}
+            const prevBundles = git('show', `${prevTag}:build/protocol-bundles.mjs`);
+            const hasV3 = !prevBundles || /protocolId:\s*['"]kaswin-v3['"]/.test(prevBundles);
+            const hasRolling = !prevBundles || /protocolId:\s*['"]rolling-v1['"]/.test(prevBundles);
+            const hasKusdt = !prevBundles || /protocolId:\s*['"]kusdt-v2['"]/.test(prevBundles);
+            if (hasV3) {
+              const prevV3 = git('show', `${prevTag}:contracts/kaswin-v3/artifacts/template-pins.json`);
+              if (prevV3) {
+                try {
+                  const pid = JSON.parse(prevV3)?.templates?.factory?.templateHash;
+                  if (pid) prevProfiles['kaswin-v3'] = pid;
+                } catch {}
+              }
             }
-            const prevKusdt = git('show', `${prevTag}:contracts/kusdt-v2/artifacts/template-pins.json`);
-            if (prevKusdt) {
-              try {
-                const pid = JSON.parse(prevKusdt)?.templates?.m_open?.templateHash;
-                if (pid) prevProfiles['kusdt-v2'] = pid;
-              } catch {}
+            if (hasRolling) {
+              const prevRolling = git('show', `${prevTag}:contracts/pins.json`);
+              if (prevRolling) {
+                try {
+                  const pid = JSON.parse(prevRolling).profileId;
+                  if (pid) prevProfiles['rolling-v1'] = pid;
+                } catch {}
+              }
+            }
+            if (hasKusdt) {
+              const prevKusdt = git('show', `${prevTag}:contracts/kusdt-v2/artifacts/template-pins.json`);
+              if (prevKusdt) {
+                try {
+                  const pid = JSON.parse(prevKusdt)?.templates?.m_open?.templateHash;
+                  if (pid) prevProfiles['kusdt-v2'] = pid;
+                } catch {}
+              }
             }
           }
 

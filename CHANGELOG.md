@@ -13,7 +13,7 @@ When a release **adds, changes, or drops** any compatible contract profile:
 
 ---
 
-## [v0.1.4.0.38] - 2026-12-02
+## [v0.1.4] - 2026-12-03
 
 ### Compatible Contract Profiles
 
@@ -28,25 +28,37 @@ When a release **adds, changes, or drops** any compatible contract profile:
 - **Removed `kusdt-v2` (`39a29f4e215a2d264aa1dad63ec61b41633c7ff3822fe8e8c6d888b32d2e5445`)**: Dropped legacy `kusdt-v2` frontend bundle & plaza compatibility; use Release `v0.1.3.9` or earlier to operate historical `kusdt-v2` rounds.
 
 ### Added
-- **Kaswin v3 11-Template `M_SETTLE` Contracts & Runtime (`contracts/kaswin-v3/*`, `scripts/protocols/kaswin-v3/*`, `scripts/protocols/kaswin-v3.mjs`)**:
-  - Unified settlement via `m_settle_kas` (`MAX_BATCH=8`) / `m_settle_kcc20` (`MAX_KCC20_BATCH=3`, aligned with Mainnet 3,885B KCC-20 `MAX_DELEGATES=2`) and compact `264B` `s_frozen` leaves.
-  - Built-in Mainnet `kUSDT` plus arbitrary KCC-20 Covenant ID support with on-chain KCC-23 metadata lookup (`symbol`, `name`, `decimals`) and balance detection.
-  - Zero-trust PR #1164 node-direct discovery (`getUtxosByCovenantIds` & `getTransactionsByAcceptingBlock`) alongside KCI indexer (`protocol=kaswin-v3`) and REST fallback verified via `p2sh(blake2b256(redeemScript)) === utxo.spk`.
-  - Self-contained `unlockDaa` anchoring for the 12-hour exclusive winner self-claim window and per-shard timeout executor incentive.
-  - `kaswin-v3` on-chain draw verification (`scheme: 'kaswin-v3'`, big-endian 7-byte target block hash prefix modulo total tickets) with built-in recomputation and one-click Python 3 verification script.
-- **Offline Browser & Contract Verification Suites**: Added `tests/web/kaswin-v3-browser.test.mjs`, `tests/contracts/kaswin-v3-vm-verify.mjs`, `tests/redteam/kaswin-v3-redteam.mjs`, and `tests/unit/kaswin-v3-*.test.mjs`.
+- **Kaswin v3 11-Template `M_SETTLE` Contracts & Runtime (`contracts/kaswin-v3/*`, `scripts/protocols/kaswin-v3/*`, `scripts/protocols/kaswin-v3.mjs`, `scripts/protocols/kcc20-core.mjs`, `scripts/protocols/installed-v3.mjs`)**:
+  - Unified 11-template `M_SETTLE` DAG (`factory`, `m_open_{kas,kcc20}`, `s_open_{kas,kcc20}`, `m_collect_{kas,kcc20}`, `s_frozen`, `m_sealed`, `m_settle_{kas,kcc20}`), supporting up to **1,024 parallel shards × 1,024 entries** per round with no ticket cap and zero listing fee via the 4-slot Factory covenant.
+  - Merged settlement via `m_settle_kas` (`MAX_BATCH = 8`) and `m_settle_kcc20` (`MAX_KCC20_BATCH = 3`, aligned with Mainnet 3,885B KCC-20 `MAX_DELEGATES = 2`) plus ultra-compact `264B` `s_frozen` leaves and built-in immediate collect-reserve incentives.
+  - Built-in Mainnet `kUSDT` plus arbitrary custom KCC-20 Covenant ID support with automatic on-chain **KCC-23** metadata lookup (`symbol`, `name`, `decimals`) and live token balance detection.
+  - Zero-trust PR #1164 node-direct discovery (`getUtxosByCovenantIds` & `getTransactionsByAcceptingBlock`) alongside read-only KCI indexing (`protocol=kaswin-v3`) and out-of-retention REST fallback authenticated via `p2sh(blake2b256(redeemScript)) === utxo.spk`.
+  - Self-contained `unlockDaa` anchoring for the 12-hour exclusive fee-free winner self-claim window, 12-hour draw timeout `REROLL`, and configurable per-shard timeout payout incentive.
+  - `kaswin-v3` on-chain draw verification (`scheme: 'kaswin-v3'`, big-endian 7-byte target block hash prefix modulo total tickets) with built-in local recomputation and one-click zero-dependency Python 3 verification script (`web/app/draw-verify.ts`).
+- **Interactive Block-Withholding Probability Model (`web/ui/views.ts`, `web/ui/styles.css`, `web/app/app.ts`)**: Added an interactive $P = p / (1 - q(1 - p))$ calculator in **How it works → Safety notes** with sliders for miner candidate block share ($q$) and ticket share ($p$), dual comparison bars, relative win-rate lift, average withheld blocks, and explicit GHOSTDAG boundary notes.
+- **Deployment Tools, Specifications & Verification Suites**:
+  - Added Factory browser deployment helper (`build/deploy-factory.mjs`, `scripts/tools/deploy-factory-web.mjs`) and TN10 KCC-20 test token deployer (`scripts/tools/deploy-tn10-kcc20.mjs`).
+  - Added `docs/V3-UNIFIED-SPEC.md`, `contracts/kaswin-v3/README.md`, `docs/TWITTER-V3-DRAW-RNG.md`, and social preview/diagram assets.
+  - Added comprehensive offline verification suites: `tests/contracts/kaswin-v3-vm-verify.mjs`, `tests/redteam/kaswin-v3-redteam.mjs`, `tests/web/kaswin-v3-browser.test.mjs`, and `tests/unit/kaswin-v3-*.test.mjs`.
 
 ### Changed
-- **Pure `kaswin-v3` Web Bundle (`build/protocol-bundles.mjs`, `build/build.mjs`, `scripts/round/controller.mjs`, `scripts/round/indexer-http.mjs`)**: Bundled `kaswin-v3` exclusively, filtered KCI queries with `protocol=kaswin-v3`, hid legacy incompatible-round sections from Plaza, and switched default production indexers to `https://indexer.kaspay.top/{mainnet,tn10}` with automatic migration from legacy staging caches.
-- **Dynamic 1,024-Entry Pixel Ticket Wall (`web/ui/views.ts`, `web/ui/styles.css`)**: Upgraded shard overview tiles to `32×32` adaptive density (`2×2`→`32×32` by fill count, 8 cols ≤ 8 shards / 16 cols > 8 shards) and changed expanded shard matrices to grow row-by-row (`8` cols for `1–32`, `16` cols for `33–256`, `32` cols compact pixel mode for `257–1,024`) instead of pre-filling blank slots.
-- **Streamlined Plaza, Create & Rules UX (`web/ui/views.ts`, `web/ui/locales/{zh-cn,en}.ts`, `web/ui/styles.css`)**:
+- **Pure `kaswin-v3` Web Bundle & Controller Architecture (`build/protocol-bundles.mjs`, `build/build.mjs`, `scripts/round/{controller,controller-core,indexer-http,network}.mjs`)**:
+  - Bundled `kaswin-v3` exclusively, filtered KCI queries with `protocol=kaswin-v3`, hid legacy incompatible-round sections from Plaza, and modularized controller/indexer HTTP/network layers.
+  - Maintained default production indexers at `https://indexer.kaspay.top/{mainnet,tn10}` with automatic migration from legacy staging caches and upgraded default Mainnet node endpoints (`scripts/chain/mainnet.mjs`).
+- **Dynamic 1,024-Entry Pixel Ticket Wall (`web/ui/views.ts`, `web/ui/styles.css`)**:
+  - Upgraded shard overview tiles to `32×32` adaptive density (`2×2` → `32×32` based on fill count; 8 cols ≤ 8 shards, 16 cols > 8 shards).
+  - Changed expanded shard matrices to grow row-by-row (`8` cols for `1–32`, `16` cols for `33–256`, `32` cols compact pixel mode for `257–1,024`) instead of pre-rendering empty placeholders.
+- **Streamlined Plaza, Create, Round & Rules UX (`web/ui/views.ts`, `web/ui/locales/{schema,zh-cn,en}.ts`, `web/ui/styles.css`, `web/app/app.ts`)**:
   - Kept the Plaza bottom "Join by round ID / share link" bar always open (single-row on mobile) and removed the redundant Plaza top-right search bar/toggle.
   - Condensed Create view hints, merged KCC-20 new-shard deposit notes into a single deposit bar, and preserved `<details>` open state across live re-renders (`data-dkey`).
-  - Enforced strict winner vs. non-winner payout action exclusivity across the 12h self-claim window and allowed `BUY` / `OPEN_SHARD` while `M_OPEN` remains live past `closeDaa`.
-  - Removed the warning banner in Rules view, replaced absolute "unmanipulable" wording in Rules intro, and documented the miner block-withholding randomness boundary for very large pools.
+  - Enforced strict winner vs. non-winner payout button exclusivity across the 12h self-claim window and allowed `BUY` / `OPEN_SHARD` while `M_OPEN` remains live past `closeDaa`.
+  - Removed the warning banner in Rules view, replaced absolute "unmanipulable" phrasing in Rules intro, and documented the miner block-withholding randomness boundary.
+- **Documentation & Release Pipeline**: Updated `README.md`, `README.zh-CN.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `scripts/README.md`, and `.github/workflows/release.yml` for pure `kaswin-v3` releases.
 
 ### Fixed
-- **v3 Settlement & Edge Cases**: Fixed `kaswin-v3` `records` / `frozenRecords` fallback on empty arrays, `shardSize: 1024` propagation in `ProtocolViewMeta`, KCI `assetCid` / `tokenCovenantId` interoperability, and `REROLL` Chinese label (`超时重掷`).
+- **v3 Settlement, Wallet & Indexer Interoperability**:
+  - Fixed `kaswin-v3` `records` / `frozenRecords` fallback on empty arrays, `shardSize: 1024` propagation in `ProtocolViewMeta`, and `REROLL` Chinese label (`超时重掷`).
+  - Accepted both `tokenCovenantId` and `assetCid` on KCC-20 indexer summaries (`scripts/round/indexer-http.mjs`) and improved external wallet / raw-signing compatibility (`scripts/wallet/{wallet,extension-wallet}.mjs`).
 
 ---
 

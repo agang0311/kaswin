@@ -1207,6 +1207,29 @@ export function mineView(x: Ctx): Raw {
 }
 
 /* ------------------------------------------------------------------ how it works (modal) */
+export interface WithholdingModelResult {
+  qPct: number; pPct: number; normalPct: string; attackPct: string; liftPct: string; avgDrop: string;
+}
+export function calcWithholdingModel(qPct: number,pPct: number): WithholdingModelResult {
+  const qC=Math.max(0,Math.min(50,Math.round(Number.isFinite(qPct)?qPct:10)));
+  const pC=Math.max(1,Math.min(99,Math.round(Number.isFinite(pPct)?pPct:50)));
+  const q=qC/100,p=pC/100,r=q*(1-p),denom=1-r,attackWin=p/denom,lift=r/denom;
+  return {qPct:qC,pPct:pC,normalPct:(p*100).toFixed(2),attackPct:(attackWin*100).toFixed(2),liftPct:(lift*100).toFixed(2),avgDrop:lift.toFixed(3)};
+}
+export function syncWithholdingModel(root: ParentNode|null): void {
+  if(!root)return;
+  const qEl=root.querySelector<HTMLInputElement>('#whQ'),pEl=root.querySelector<HTMLInputElement>('#whP');
+  if(!qEl||!pEl)return;
+  const m=calcWithholdingModel(Number(qEl.value),Number(pEl.value));
+  qEl.style.setProperty('--pct',`${(m.qPct/50)*100}%`);
+  pEl.style.setProperty('--pct',`${((m.pPct-1)/98)*100}%`);
+  const setText=(sel: string,txt: string)=>{const el=root.querySelector<HTMLElement>(sel);if(el)el.textContent=txt;};
+  const setBar=(sel: string,pct: string)=>{const el=root.querySelector<HTMLElement>(sel);if(el)el.style.width=`${pct}%`;};
+  setText('#whQVal',`${m.qPct}%`);setText('#whPVal',`${m.pPct}%`);
+  setText('#whNormVal',`${m.normalPct}%`);setText('#whAtkVal',`${m.attackPct}%`);
+  setText('#whLiftVal',`+${m.liftPct}%`);setText('#whDropVal',m.avgDrop);
+  setBar('#whNormBar',m.normalPct);setBar('#whAtkBar',m.attackPct);
+}
 export function helpBody(x?: Ctx): Raw {
   const L=locOf(x),Ru=L.rules,u=unitOf(x),isMainnet=(x?.net?.key??'mainnet')==='mainnet',netLabel=L.chrome.netLabel(isMainnet?'mainnet':'tn10');
   const item=(n: string,t: string,d: string)=>html`<li><span class="n">${n}</span><div><b>${t}</b><span>${d}</span></div></li>`;
@@ -1214,6 +1237,7 @@ export function helpBody(x?: Ctx): Raw {
   const compatRows: CompatibleProfile[]=x?.compatibleProfiles?.length
     ?x.compatibleProfiles
     :[{protocolId:fallbackSpec.protocolId,name:fallbackSpec.name,displayName:fallbackSpec.displayName,asset:u,profileId:fallbackSpec.profileId,tokenCovenantId:null}];
+  const wh=calcWithholdingModel(10,50);
   return html`
   <p class="sub" style="margin-top:0">${Ru.intro}</p>
   <div class="flow" style="box-shadow:none;margin-bottom:14px"><ol>
@@ -1233,6 +1257,29 @@ export function helpBody(x?: Ctx): Raw {
       <ul class="small muted" style="line-height:1.8;margin:0;padding-left:18px">
         ${Ru.safetyBullets(MAX_TICKET_CAP.toLocaleString(),netLabel,isMainnet).map(b=>html`<li>${b}</li>`)}
       </ul>
+      <div class="wh-card" aria-label="${Ru.whTitle}">
+        <div class="wh-head">
+          <h4>${Ru.whTitle}</h4>
+          <span class="wh-formula" aria-label="P = p / (1 - q(1 - p))"><var>P</var> = <span class="wh-frac"><span class="wh-num"><var>p</var></span><span class="wh-den">1 − <var>q</var>(1 − <var>p</var>)</span></span></span>
+        </div>
+        <div class="wh-ctrl">
+          <div class="wh-row"><label for="whQ">${Ru.whBlockShare}</label><output id="whQVal" class="mono">${wh.qPct}%</output></div>
+          <input id="whQ" class="wh-range" type="range" min="0" max="50" step="1" value="${wh.qPct}" style="--pct:20%">
+        </div>
+        <div class="wh-ctrl">
+          <div class="wh-row"><label for="whP">${Ru.whTicketShare}</label><output id="whPVal" class="mono">${wh.pPct}%</output></div>
+          <input id="whP" class="wh-range" type="range" min="1" max="99" step="1" value="${wh.pPct}" style="--pct:50%">
+        </div>
+        <div class="wh-bars">
+          <div class="wh-barrow"><span class="wh-blabel">${Ru.whNormalWin}</span><div class="wh-track"><div id="whNormBar" class="wh-fill norm" style="width:${wh.normalPct}%"></div></div><span id="whNormVal" class="wh-bval mono">${wh.normalPct}%</span></div>
+          <div class="wh-barrow"><span class="wh-blabel">${Ru.whAttackWin}</span><div class="wh-track"><div id="whAtkBar" class="wh-fill atk" style="width:${wh.attackPct}%"></div></div><span id="whAtkVal" class="wh-bval mono">${wh.attackPct}%</span></div>
+        </div>
+        <div class="wh-stats">
+          <div><span class="small muted">${Ru.whRelLift}</span><b id="whLiftVal" class="wh-stat lift mono">+${wh.liftPct}%</b></div>
+          <div><span class="small muted">${Ru.whAvgDrop}</span><b id="whDropVal" class="wh-stat mono">${wh.avgDrop}</b></div>
+        </div>
+        <p class="small muted wh-note">${Ru.whNote}</p>
+      </div>
       <div class="tablewrap" style="margin-top:8px"><table>
         <thead><tr><th>${Ru.compatColProto}</th><th>${Ru.compatColAsset}</th><th>${Ru.compatColProfile}</th></tr></thead>
         <tbody>${compatRows.map(p=>html`<tr>

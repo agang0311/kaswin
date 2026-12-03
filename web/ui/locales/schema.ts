@@ -629,6 +629,14 @@ export interface Locale {
     safetyBannerTestnet: string;
     safetyNoAudit: string;
     safetyBullets: (maxCap: string, netLabel: string, isMainnet: boolean) => readonly string[];
+    whTitle: string;
+    whBlockShare: string;
+    whTicketShare: string;
+    whNormalWin: string;
+    whAttackWin: string;
+    whRelLift: string;
+    whAvgDrop: string;
+    whNote: string;
   };
 
   dialogs: {

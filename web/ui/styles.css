@@ -514,3 +514,36 @@ footer>*{min-width:0;max-width:100%}footer .mono{overflow-wrap:anywhere;word-bre
 .foot-link{color:var(--muted);font-size:12px;font-weight:500;padding:0;background:none;border:0;cursor:pointer}
 .foot-link:hover{color:var(--kas);text-decoration:underline}
 .foot-sep{color:var(--dim)}
+
+/* Withholding probability model in Safety notes */
+.wh-card{margin:12px 0 4px;padding:14px;border-radius:var(--r2);background:var(--panel2);border:1px solid var(--line);display:grid;gap:12px}
+.wh-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.wh-head h4{margin:0;font-size:14px;font-weight:700;color:var(--text)}
+.wh-formula{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:var(--muted);padding:3px 9px;border-radius:8px;background:var(--panel);border:1px solid var(--line)}
+.wh-formula var{font-style:italic;font-family:Georgia,"Times New Roman",serif;color:var(--text)}
+.wh-frac{display:inline-flex;flex-direction:column;align-items:center;line-height:1.15;font-size:11.5px;vertical-align:middle}
+.wh-num{padding:0 4px 1px;border-bottom:1px solid var(--muted)}
+.wh-den{padding:1px 4px 0}
+.wh-ctrl{display:grid;gap:6px}
+.wh-row{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px}
+.wh-row label{color:var(--text);font-weight:500}
+.wh-row output{font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
+.wh-range{-webkit-appearance:none;appearance:none;width:100%;height:6px;border-radius:999px;outline:none;cursor:pointer;
+  background:linear-gradient(to right,var(--kas) 0%,var(--kas) var(--pct,20%),var(--panel3) var(--pct,20%),var(--panel3) 100%)}
+.wh-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:18px;height:18px;border-radius:50%;background:var(--bg);border:2.5px solid var(--kas);box-shadow:0 2px 6px rgba(0,0,0,.35);cursor:pointer}
+.wh-range::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--bg);border:2.5px solid var(--kas);box-shadow:0 2px 6px rgba(0,0,0,.35);cursor:pointer}
+.wh-bars{display:grid;gap:8px;padding-top:4px;border-top:1px solid var(--line)}
+.wh-barrow{display:grid;grid-template-columns:86px 1fr 56px;align-items:center;gap:10px;font-size:12.5px}
+.wh-blabel{color:var(--muted);white-space:nowrap}
+.wh-track{height:14px;border-radius:6px;background:var(--panel3);overflow:hidden}
+.wh-fill{height:100%;border-radius:6px;transition:width .08s ease}
+.wh-fill.norm{background:var(--kas2)}
+.wh-fill.atk{background:var(--amber)}
+.wh-bval{text-align:right;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
+.wh-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding-top:4px}
+.wh-stats>div{display:grid;gap:2px}
+.wh-stat{font-size:20px;line-height:1.2;font-weight:800;color:var(--text);font-variant-numeric:tabular-nums}
+.wh-stat.lift{color:var(--amber)}
+.wh-note{margin:0;line-height:1.6;padding-top:6px;border-top:1px solid var(--line)}
+html[lang=en] .wh-barrow{grid-template-columns:128px 1fr 56px}
+@media(max-width:480px){.wh-barrow{grid-template-columns:76px 1fr 52px;gap:8px}html[lang=en] .wh-barrow{grid-template-columns:108px 1fr 52px;gap:8px;font-size:12px}}
