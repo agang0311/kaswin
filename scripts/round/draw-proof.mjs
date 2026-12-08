@@ -60,13 +60,11 @@ export async function acquirePassAProof(rpc,manager,accepting) {
  const [parentLane,targetLane]=await Promise.all([
    rpc.call('getSeqCommitLaneProof',{blockHash:parent.header.hash,laneKey:COINBASE_LANE_KEY}),
    rpc.call('getSeqCommitLaneProof',{blockHash:target.header.hash,laneKey:COINBASE_LANE_KEY}),
-   (async()=>{
-     for(let i=0;i<needed.length;i+=24) {
-       const batch=needed.slice(i,i+24),fetched=await Promise.all(batch.map(hash=>block(rpc,hash,true,false)));
-       for(let j=0;j<batch.length;j++)blocks.set(batch[j],fetched[j]);
-     }
-   })(),
  ]);
+ for(let i=0;i<needed.length;i+=6) {
+   const batch=needed.slice(i,i+6),fetched=await Promise.all(batch.map(hash=>block(rpc,hash,true,false)));
+   for(let j=0;j<batch.length;j++)blocks.set(batch[j],fetched[j]);
+ }
  const proof=assemblePassA({boundaryDaa:boundary,parent,target,parentLane:{...parentLane,laneKey:COINBASE_LANE_KEY},targetLane:{...targetLane,laneKey:COINBASE_LANE_KEY},blocks});
  const [freshPair,confirmation]=await Promise.all([
    Promise.all([parent,target].map(b=>block(rpc,b.header.hash))),

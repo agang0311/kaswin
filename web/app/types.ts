@@ -156,7 +156,7 @@ export interface ProtocolAdapterLike {
   assetForRound?(round: Round, net?: NetInfo | null): AssetDescriptor;
   resolveCreateAsset?(choice: Record<string, unknown>, net?: NetInfo | null): AssetDescriptor;
   registerTokenMetadata?(assetCid: Hex, meta: Record<string, unknown>): void;
-  resolveTokenMetadata?(assetCid: Hex, opts?: {rpc?: unknown; net?: NetInfo | null}): Promise<Record<string, unknown> | null>;
+  resolveTokenMetadata?(assetCid: Hex, opts?: {rpc?: unknown; indexer?: unknown; net?: NetInfo | null}): Promise<Record<string, unknown> | null>;
   discoverWalletTokenBalance?(assetCid: Hex, opts?: {rpc?: unknown; indexer?: unknown; ownerPk: Hex; net?: NetInfo | null}): Promise<{balance: bigint; cellCount: number; source: string | null}>;
   matchesRound?(round: unknown): boolean;
   viewMeta?(net?: NetInfo | null): ProtocolViewMeta;
@@ -359,7 +359,7 @@ export interface ConfirmCtx extends Ctx {prepared: Prepared; planText: string}
 /* ---- what the page needs from the (untyped, evidence-bearing) .mjs protocol modules; see bridge.ts ---- */
 export interface Profile {id: string}
 export interface RoundStoreLike {persistent: boolean}
-export interface RpcLike {url?: string; currentDaa(): Promise<bigint>}
+export interface RpcLike {url?: string; supportsCovenantRpc?: boolean; supportsTxByAccepting?: boolean; currentDaa(): Promise<bigint>}
 export interface LastSyncedInfo {
   cid: Hex; nodeUrl: string; managerOutpoint: string; step: number; frozen: number; at: number;
 }
@@ -380,7 +380,7 @@ export interface Controller {
   cachedPreview(cid: string): Promise<Round | null>;
   loadPreview(cid: string): Promise<Round | null>;
   rounds(): Promise<Round[]>;
-  connectNode(urls: string[]): Promise<void>;
+  connectNode(urls: string[], opts?: {skipNodeDiscovery?: boolean}): Promise<void>;
   openWallet(privateKeyText: string): string;
   usePublicAddress(address: string): string;
   connectExternalWallet(id: string, opts?: Record<string, unknown>): Promise<string>;

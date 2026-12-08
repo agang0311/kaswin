@@ -232,7 +232,7 @@ async function resolveTokenMeta(rawCid: string,{fetchBalance=false,force=false}:
   if(!existing)tokenLookupCache.set(cid,{cid,status:'loading'});
   if(S.view==='create')render();
   try{
-    const meta=await proto.resolveTokenMetadata(cid,{rpc,net:activeNet}) as {symbol?: string;name?: string;decimals?: number;verified?: boolean;existsOnChain?: boolean;source?: string}|null;
+    const meta=await proto.resolveTokenMetadata(cid,{rpc,indexer:ctl?.state.indexer??null,net:activeNet}) as {symbol?: string;name?: string;decimals?: number;verified?: boolean;existsOnChain?: boolean;source?: string}|null;
     let bal: bigint|null=existing?.balance??null;
     if(needBal&&proto.discoverWalletTokenBalance){
       try{
@@ -682,6 +682,8 @@ function render() {
   chrome();
 }
 const schedule=()=>{
+  const curRpcUrl=ctl.state.rpc?.url??null;
+  if(curRpcUrl&&conn.nodeUrl!==curRpcUrl){conn.node=true;conn.nodeUrl=curRpcUrl;syncConnNodeCaps(curRpcUrl);}
   if(ctl.state.indexer&&conn.indexer!==true){
     conn.indexer=true;conn.indexerUrl=S.indexer.trim()||null;conn.indexerStale=false;
     if(indexWaitTimer){clearTimeout(indexWaitTimer);indexWaitTimer=null;}
@@ -1307,6 +1309,11 @@ function syncConnNodeCaps(url: string|null) {
   const hit=url?nodeCapsCache.get(url)??null:null;
   conn.nodeCovenantIndex=hit?hit.covenantIndex:null;
   conn.nodeTxByAccepting=hit?hit.txByAccepting:null;
+  const rpc=ctl?.state.rpc;
+  if(rpc&&url&&rpc.url===url&&hit){
+    rpc.supportsCovenantRpc=hit.covenantIndex;
+    rpc.supportsTxByAccepting=hit.txByAccepting;
+  }
 }
 function refreshSettingsCapHints() {
   if(!modalOpen()||$('mTitle').dataset.modalKind!=='settings')return;
@@ -1337,7 +1344,7 @@ function ensureNodeCapsProbed() {
 }
 async function connectNodePart(list: string[]): Promise<unknown> {
   try {
-    await ctl.connectNode(list);conn.node=!!ctl.state.rpc;conn.nodeUrl=ctl.state.rpc?.url??null;syncConnNodeCaps(conn.nodeUrl);
+    await ctl.connectNode(list,{skipNodeDiscovery:!!S.indexer.trim()});conn.node=!!ctl.state.rpc;conn.nodeUrl=ctl.state.rpc?.url??null;syncConnNodeCaps(conn.nodeUrl);
     if(conn.node&&S.view==='round'&&S.cid){drawResolveState.delete(S.cid);void resolveDrawHint(S.cid,true);}
     if(conn.node){ensureCustomCreateTokenLookup(true);resolveActiveRoundTokens();}
     return null;

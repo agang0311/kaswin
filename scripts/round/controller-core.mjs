@@ -332,15 +332,21 @@ export function createControllerCore({profile,registry=null,roundStore,connect=(
       if(watchedCid!==next){watchedCid=next;wakeRetries.clear();}
       return scheduleWatchSync();
     },
-    async connectNode(urls) {
+    async connectNode(urls,{skipNodeDiscovery=false}={}) {
       const epoch=++nodeEpoch;
       try {
         const rpc=await connect(urls,{net});
         if(epoch!==nodeEpoch){rpc?.close?.();return;}
         indexChecks.clear();const old=c.rpc;c.rpc=rpc;old?.close?.();
+        rpc.on?.('failover',({url})=>{
+          if(c.rpc!==rpc)return;
+          indexChecks.clear();
+          log('warn',`节点连接中断，已自动切换至 ${url}`);
+          emit();
+        });
         log('info',`已连接 ${c.rpc.url}（${net.networkId}，已同步，UTXO 索引可用）`);
         void nodeFeeRate(rpc).catch(()=>{});
-        void (async()=>{
+        if(!skipNodeDiscovery)void (async()=>{
           const nodeRounds=await discoverNodeRounds(rpc);
           if(c.rpc!==rpc||!nodeRounds.length)return;
           const merged=sanitizeDiscoveredRounds([...nodeRounds,...c.discovered]);

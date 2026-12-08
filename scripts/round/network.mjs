@@ -13,21 +13,68 @@ export const wireDigestOf = tx => sha256Hex(jsonText(txToRpc(tx)));
 /** Status to record after a failed send attempt. Unknown outcomes keep the intent and block replacement. */
 export const statusAfterFailure = e => !e.submissionAttempted ? 'UNSENT' : e instanceof RpcError ? 'REJECTED' : 'UNKNOWN';
 
+const NO_RETRY_METHODS = new Set(['subscribe', 'unsubscribe', 'getUtxosByCovenantIds', 'getTransactionsByAcceptingBlock']);
+const RETRYABLE_DISCONNECT = new Set(['RPC_TIMEOUT', 'NODE_DISCONNECTED', 'NODE_CLOSED']);
+const isRetryableRpcError = e => {
+  const code = e?.code ?? e?.safeCode ?? (typeof e?.message === 'string' ? e.message : '');
+  return RETRYABLE_DISCONNECT.has(code) || /^(连接超时|无法连接|连接已关闭)：/.test(String(e?.message ?? ''));
+};
+
 /** One Kaspa node matching `net`, synced and with UTXO index (probeNode verifies all three). */
 export async function connectNetwork(urls, {net = TN10, ...opts} = {}) {
+  const candidates = [...new Set((urls ?? []).map(u => String(u).trim()).filter(Boolean))];
   let rpc, last;
-  for (const url of urls) {
+  for (const url of candidates) {
     try { rpc = await probeNode(url, {net, verifyDag: true, timeoutMs: 15000, ...opts}); break; }
     catch (e) { last = e; }
   }
   if (!rpc) throw last ?? new Error('NO_NODE');
   const call = rpc.call.bind(rpc);
   rpc.rawCall = call;
+  let failoverPromise = null;
+  const tryFailover = async failedUrl => {
+    if (candidates.length <= 1) return false;
+    if (failoverPromise) return failoverPromise;
+    failoverPromise = (async () => {
+      if (rpc.url !== failedUrl) return true;
+      const curIdx = candidates.indexOf(failedUrl);
+      const ordered = curIdx >= 0
+        ? [...candidates.slice(curIdx + 1), ...candidates.slice(0, curIdx)]
+        : candidates.filter(u => u !== failedUrl);
+      for (const nextUrl of ordered) {
+        let probed = null;
+        try {
+          probed = await probeNode(nextUrl, {net, verifyDag: true, timeoutMs: 8000, ...opts});
+          const nextInfo = probed.info;
+          probed.close();
+          probed = null;
+          rpc.close(Object.assign(new Error('NODE_DISCONNECTED'), {code: 'NODE_DISCONNECTED', safeCode: 'NODE_DISCONNECTED'}));
+          rpc.url = nextUrl;
+          rpc.info = nextInfo;
+          delete rpc.supportsCovenantRpc;
+          delete rpc.supportsTxByAccepting;
+          rpc.notify?.('failover', {url: nextUrl, from: failedUrl});
+          return true;
+        } catch {
+          try { probed?.close?.(); } catch {}
+        }
+      }
+      return false;
+    })().finally(() => { failoverPromise = null; });
+    return failoverPromise;
+  };
   rpc.call = async (method, ...args) => {
+    const canRetry = !method.startsWith('submit') && !NO_RETRY_METHODS.has(method);
     for (let attempt = 0; ; attempt++) {
+      const usedUrl = rpc.url;
       try { return await call(method, ...args); }
       catch (e) {
-        if (method.startsWith('submit') || attempt >= 2 || !['RPC_TIMEOUT', 'NODE_DISCONNECTED'].includes(e.code ?? e.safeCode)) throw e;
+        if (!canRetry || attempt >= 2 || !isRetryableRpcError(e)) throw e;
+        if (attempt === 1 && candidates.length > 1) {
+          const switched = await tryFailover(usedUrl);
+          if (switched) continue;
+        }
+        await new Promise(r => setTimeout(r, 150 * (attempt + 1)));
       }
     }
   };

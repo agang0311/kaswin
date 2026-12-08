@@ -173,7 +173,7 @@ function normalizeRawTx(tx) {
 /** Fetch the creating transaction for a UTXO:
  *  1) Primary: PR #1164 `getTransactionsByAcceptingBlock` (op 156) using `{acceptingBlock: {hash | daaScore}, transactionIds: [txid]}`
  *  2) Out-of-retention fallback: official REST API `/transactions/{txid}` (untrusted source; caller MUST verify hash!). */
-export async function fetchCreatingTransaction({utxo, acceptingBlockHash = null, rpc, restBase = null, fetcher = globalThis.fetch}) {
+export async function fetchCreatingTransaction({utxo, acceptingBlockHash = null, rpc, restBase = null, fetcher = globalThis.fetch, allowNodeTxRpc = true}) {
   const txid = String(utxo?.outpoint?.transactionId ?? '').toLowerCase();
   check(HASH64.test(txid), 'KASWIN_V3_TXID');
 
@@ -182,7 +182,10 @@ export async function fetchCreatingTransaction({utxo, acceptingBlockHash = null,
     ? acceptingBlockHash.toLowerCase()
     : null;
   const daaNum = Number(utxo?.daa ?? utxo?.utxoDaa ?? 0n);
-  if (rpc && typeof rpc.call === 'function' && (blockHash || (Number.isSafeInteger(daaNum) && daaNum > 0))) {
+  const canUseNodeTx = allowNodeTxRpc !== false
+    && rpc?.supportsTxByAccepting !== false
+    && rpc?.supportsCovenantRpc !== false;
+  if (canUseNodeTx && rpc && typeof rpc.call === 'function' && (blockHash || (Number.isSafeInteger(daaNum) && daaNum > 0))) {
     try {
       const acceptingBlock = blockHash ? {hash: blockHash} : {daaScore: daaNum};
       const res = await rpc.call('getTransactionsByAcceptingBlock', {

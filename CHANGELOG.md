@@ -13,6 +13,25 @@ When a release **adds, changes, or drops** any compatible contract profile:
 
 ---
 
+## [v0.1.4.2] - 2026-12-08
+
+### Compatible Contract Profiles
+
+| Protocol | Asset | Contract Profile ID | Notes |
+|---|---|---|---|
+| `kaswin-v3` | `KAS` / `TKAS` & KCC-20 | `5f0e4e3e5070602d1166c01c9b0482b78f1f96c2d9ff8be1070b3068630eca1c` | Unchanged from `v0.1.4` |
+
+### Fixed
+- **WebSocket Reconnect & Automatic Backup Node Failover (`scripts/chain/nodes.mjs`, `scripts/round/network.mjs`, `scripts/round/controller-core.mjs`, `web/app/app.ts`)**:
+  - Attached explicit `code`/`safeCode` (`NODE_DISCONNECTED`) to `JsonRpc` `onclose`/`onerror`/disconnected errors and closed stale `CLOSING`/`CLOSED` sockets inside `connect()` so read-only RPC calls cleanly reconnect and retry instead of failing immediately.
+  - Added automatic backup-node probing and failover in `connectNetwork` for repeated read-only disconnects across multi-node configs while keeping `submitTransaction` strictly non-retrying and non-failing-over.
+- **Prevented Blind PR #1152/#1164 Calls on Standard Public Nodes (`scripts/protocols/kaswin-v3/discovery.mjs`, `scripts/protocols/kaswin-v3.mjs`, `scripts/round/controller-core.mjs`, `web/app/app.ts`, `web/app/types.ts`)**:
+  - Guarded `fetchCreatingTransaction`, `fetchAcceptingBlock`, `fetchCollectBatchTxsForSealed`, `resolveTokenMetadata`, and startup `connectNode` discovery so standard public nodes without PR #1152/#1164 are never sent unknown `getTransactionsByAcceptingBlock` / `getUtxosByCovenantIds` methods on the live WebSocket.
+  - Synced probed node capability flags (`supportsCovenantRpc`, `supportsTxByAccepting`) onto the active `rpc` connection.
+- **Draw Proof RPC Burst Hardening (`scripts/round/draw-proof.mjs`)**: Fetch `getSeqCommitLaneProof` before mergeset blocks and cap concurrent full-block `getBlock` calls to batches of 6 (down from 24) to avoid public wRPC proxy disconnects during `DRAW` preparation.
+
+---
+
 ## [v0.1.4.1] - 2026-12-03
 
 ### Compatible Contract Profiles

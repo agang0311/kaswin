@@ -121,17 +121,22 @@ export class JsonRpc {
     this.notify('chain-removals', {hashes: known ? hashes : [], unknown: !known, hint});
   }
   connect() {
-    if (this.ws) return this.ready;
+    if (this.ws) {
+      if (this.ws.readyState === 0 || this.ws.readyState === 1) return this.ready;
+      this.close(Object.assign(failure('NODE_DISCONNECTED'), {code: 'NODE_DISCONNECTED'}));
+    }
     this.ready = new Promise((resolve, reject) => {
       let ws;
       try { ws = new this.WS(this.url); } catch (e) { reject(e); return; }
       this.ws = ws; this.epoch++;
       this.closed = false;
-      const timer = setTimeout(() => { reject(new Error(`连接超时：${host(this.url)}`)); this.close(); }, Math.min(this.timeoutMs, 15000));
+      let opened = false;
+      const disconnectErr = () => Object.assign(failure('NODE_DISCONNECTED'), {code: 'NODE_DISCONNECTED'});
+      const timer = setTimeout(() => { if (!opened) reject(new Error(`连接超时：${host(this.url)}`)); this.close(disconnectErr()); }, Math.min(this.timeoutMs, 15000));
       this.cancelConnect = reason => { clearTimeout(timer); reject(reason); };
-      ws.onopen = () => { clearTimeout(timer); this.cancelConnect = null; resolve(); };
-      ws.onerror = () => { clearTimeout(timer); reject(new Error(`无法连接：${host(this.url)}`)); this.close(); };
-      ws.onclose = () => { clearTimeout(timer); reject(new Error(`连接已关闭：${host(this.url)}`)); this.close(new Error('NODE_DISCONNECTED')); };
+      ws.onopen = () => { opened = true; clearTimeout(timer); this.cancelConnect = null; resolve(); };
+      ws.onerror = () => { clearTimeout(timer); if (!opened) reject(new Error(`无法连接：${host(this.url)}`)); this.close(disconnectErr()); };
+      ws.onclose = () => { clearTimeout(timer); if (!opened) reject(new Error(`连接已关闭：${host(this.url)}`)); this.close(disconnectErr()); };
       ws.onmessage = ev => {
         try {
           if (typeof ev.data !== 'string' || ev.data.length > this.maxFrameBytes) throw new Error('RPC_FRAME');
@@ -180,7 +185,7 @@ export class JsonRpc {
     let pendingId = null;
     return withDeadline(async scope => {
       await this.connect(); scope.check();
-      if (this.ws?.readyState !== 1) throw failure('NODE_DISCONNECTED');
+      if (this.ws?.readyState !== 1) throw Object.assign(failure('NODE_DISCONNECTED'), {code: 'NODE_DISCONNECTED'});
       const sentParams = submit ? structuredClone(params) : params;
       const id = ++this.next, text = `{"id":${id},"method":${JSON.stringify(method)},"params":${jsonText(sentParams)}}`;
       pendingId = id;

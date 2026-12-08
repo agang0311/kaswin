@@ -143,7 +143,7 @@ async function fetchAcceptingBlockViaRest(txid, net, fetcher = globalThis.fetch)
 async function fetchAcceptingBlock({txid, utxoDaa = 0n, rpc = null, indexer = null, net = null, fetcher = globalThis.fetch}) {
   const id = String(txid ?? '').toLowerCase();
   if (!HASH64.test(id)) return null;
-  if (shouldTryCovenantRpc(rpc, indexer) && BigInt(utxoDaa ?? 0n) > 0n) {
+  if (rpc?.supportsTxByAccepting !== false && shouldTryCovenantRpc(rpc, indexer) && BigInt(utxoDaa ?? 0n) > 0n) {
     try {
       const res = await rpc.call('getTransactionsByAcceptingBlock', {
         acceptingBlock: {daaScore: Number(utxoDaa)},
@@ -161,7 +161,7 @@ async function fetchAcceptingBlock({txid, utxoDaa = 0n, rpc = null, indexer = nu
   return fetchAcceptingBlockViaRest(id, net, fetcher);
 }
 
-async function fetchTxById({txid, utxoDaa = 0n, rpc, net, fetcher = globalThis.fetch}) {
+async function fetchTxById({txid, utxoDaa = 0n, rpc, indexer = null, net, fetcher = globalThis.fetch}) {
   const id = String(txid ?? '').toLowerCase();
   check(HASH64.test(id), 'KASWIN_V3_TXID');
   const fetched = await fetchCreatingTransaction({
@@ -169,12 +169,13 @@ async function fetchTxById({txid, utxoDaa = 0n, rpc, net, fetcher = globalThis.f
     rpc,
     restBase: restBaseOf(net),
     fetcher,
+    allowNodeTxRpc: shouldTryCovenantRpc(rpc, indexer) && rpc?.supportsTxByAccepting !== false,
   });
   return fetched.tx;
 }
 
 /** Walk backward along manager input[0] from M_SEALED tx to collect the `batchCount` COLLECT_BATCH txs (no indexer). */
-async function fetchCollectBatchTxsForSealed({sealedTxid, sealedDaa = 0n, batchCount, knownDaaByTxid = null, rpc, net, fetcher = globalThis.fetch}) {
+async function fetchCollectBatchTxsForSealed({sealedTxid, sealedDaa = 0n, batchCount, knownDaaByTxid = null, rpc, indexer = null, net, fetcher = globalThis.fetch}) {
   const count = Number(batchCount);
   check(Number.isInteger(count) && count >= 1 && count <= MAX_SHARDS, 'KASWIN_V3_BATCH_COUNT');
   const reversed = [];
@@ -185,7 +186,7 @@ async function fetchCollectBatchTxsForSealed({sealedTxid, sealedDaa = 0n, batchC
     if (curDaa === 0n && knownDaaByTxid instanceof Map && knownDaaByTxid.has(curTxid)) {
       curDaa = BigInt(knownDaaByTxid.get(curTxid));
     }
-    const tx = await fetchTxById({txid: curTxid, utxoDaa: curDaa, rpc, net, fetcher});
+    const tx = await fetchTxById({txid: curTxid, utxoDaa: curDaa, rpc, indexer, net, fetcher});
     reversed.push(tx);
     const prev = tx.inputs?.[0]?.previousOutpoint?.transactionId;
     curTxid = typeof prev === 'string' ? prev.toLowerCase() : '';
@@ -1067,10 +1068,11 @@ export function createKaswinV3Adapter({
         ...(meta.source ? {source: String(meta.source)} : {}),
       };
     },
-    async resolveTokenMetadata(assetCid, {rpc = null, net = null, fetcher = globalThis.fetch} = {}) {
+    async resolveTokenMetadata(assetCid, {rpc = null, indexer = null, net = null, fetcher = globalThis.fetch} = {}) {
       const cid = String(assetCid ?? '').toLowerCase();
       if (!HASH64.test(cid) || cid === ZERO32) return null;
-      const res = await resolveKcc20Metadata({assetCid: cid, rpc, net, knownAssets: assetTable, fetcher});
+      const safeRpc = shouldTryCovenantRpc(rpc, indexer) ? rpc : null;
+      const res = await resolveKcc20Metadata({assetCid: cid, rpc: safeRpc, net, knownAssets: assetTable, fetcher});
       if (res && res.symbol && (res.verified || res.source === 'kasvio' || res.source === 'kcc23-chain')) {
         this.registerTokenMetadata(cid, {...res, network: net?.key ?? undefined});
       }
@@ -2816,6 +2818,7 @@ export function createKaswinV3Adapter({
             batchCount: mgr.state.batchCount,
             knownDaaByTxid,
             rpc,
+            indexer,
             net,
             fetcher,
           });
