@@ -13,6 +13,21 @@ When a release **adds, changes, or drops** any compatible contract profile:
 
 ---
 
+## [v0.1.4.3] - 2026-12-12
+
+### Compatible Contract Profiles
+
+| Protocol | Asset | Contract Profile ID | Notes |
+|---|---|---|---|
+| `kaswin-v3` | `KAS` / `TKAS` & KCC-20 | `5f0e4e3e5070602d1166c01c9b0482b78f1f96c2d9ff8be1070b3068630eca1c` | Unchanged from `v0.1.4` |
+
+### Fixed
+- **Indexer-Free `DRAW` Preimage Recovery After `REROLL` (`scripts/protocols/kaswin-v3/discovery.mjs`, `scripts/protocols/kaswin-v3.mjs`, `tests/unit/kaswin-v3-adapter.test.mjs`)**:
+  - Exported `fetchCollectBatchTxsForSealed` in `discovery.mjs` and verified each backward hop via `verifyKaswinV3Redeem` so leading `M_SEALED` `REROLL` (`action = 2`) self-refresh transactions are skipped (bounded by `maxRerollHops` and cycle detection) rather than miscounted as `COLLECT_BATCH` transactions when recovering `batchRaw` / `sOpen` preimages without an indexer or local cache.
+  - Enforced fail-closed `KASWIN_V3_COLLECT_CHAIN_BROKEN` on invalid roles, cycles, excess reroll hops, or `M_SEALED` appearing after `M_COLLECT`.
+
+---
+
 ## [v0.1.4.2] - 2026-12-08
 
 ### Compatible Contract Profiles

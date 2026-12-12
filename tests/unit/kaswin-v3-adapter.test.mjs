@@ -42,10 +42,13 @@ import {
   buildEmptyCloseTx,
   buildFactoryGenesisTx,
   buildOpenShardTx,
+  buildRerollTx,
   buildSettleBatchTx,
   buildStartCollectTx,
   collectReserveForRecords,
+  fetchCollectBatchTxsForSealed,
   kaswinV3DrawSample,
+  recoverCollectBatchPreimages,
   resolveKaswinV3DrawWinner,
   v3RoundKey,
 } from '../../scripts/protocols/kaswin-v3/index.mjs';
@@ -1475,4 +1478,286 @@ test('6. interactiveModel closeFlow describes empty, opening and collecting roun
   assert.equal(flow({ ...ten, manager: null }), null);
   assert.equal(flow({ ...ten, terminal: 'PAID' }), null);
   assert.equal(flow(withState({ role: ROLE.M_SEALED, openedCount: 1 })), null);
+});
+
+test('8. fetchCollectBatchTxsForSealed skips REROLL hops, preserves batch preimages, and fails closed on broken chains', async () => {
+  const { loadKaswinV3Profile } = await import('../../scripts/protocols/kaswin-v3/profile.mjs');
+  const rawV3Profile = loadKaswinV3Profile(loadArtifacts(V3_ARTIFACTS_DIR, KASWIN_V3_TEMPLATE_ORDER), { expectedHashes: FROZEN_V3_TEMPLATE_HASHES });
+  const gen = buildFactoryGenesisTx({ fundingUtxos: [fundUtxo('rr-gen')], changeSpk: p2pk(wActor.key), profile: rawV3Profile });
+  const kaswinCid = gen.kaswinCid;
+
+  const cr = await signDraft(buildCreateRoundTx({
+    factoryUtxo: { outpoint: gen.slots[0].outpoint, value: FACTORY_DEPOSIT, spk: gen.slots[0].spk, daa: DAA_BASE, covenantId: kaswinCid },
+    factoryRedeem: gen.slots[0].redeem,
+    kaswinCid,
+    assetCid: ZERO32,
+    creatorPk: wCreator.key,
+    price: PRICE_MIN_KAS,
+    execReward: 0n,
+    closeDaa: CLOSE_DAA,
+    nowDaa: DAA_BASE,
+    fundingUtxos: [fundUtxo('rr-cr')],
+    changeSpk: p2pk(wActor.key),
+    profile: rawV3Profile,
+  }));
+  const os0 = await signDraft(buildOpenShardTx({
+    managerUtxo: { outpoint: { transactionId: cr.txid, index: 1 }, value: MANAGER_DEPOSIT, spk: cr.initMgrSpk, daa: DAA_BASE, covenantId: kaswinCid },
+    managerRedeem: cr.initMgrRedeem,
+    kaswinCid,
+    qty: 2,
+    buyerPk: wBuyer.key,
+    fundingUtxos: [fundUtxo('rr-os0')],
+    changeSpk: p2pk(wActor.key),
+    profile: rawV3Profile,
+  }));
+  const os1 = await signDraft(buildOpenShardTx({
+    managerUtxo: { outpoint: { transactionId: os0.txid, index: 0 }, value: MANAGER_DEPOSIT, spk: os0.nextMgrSpk, daa: DAA_BASE, covenantId: kaswinCid },
+    managerRedeem: os0.nextMgrRedeem,
+    kaswinCid,
+    qty: 1,
+    buyerPk: wBuyer.key,
+    fundingUtxos: [fundUtxo('rr-os1')],
+    changeSpk: p2pk(wActor.key),
+    profile: rawV3Profile,
+  }));
+  const sc = await signDraft(buildStartCollectTx({
+    managerUtxo: { outpoint: { transactionId: os1.txid, index: 0 }, value: MANAGER_DEPOSIT, spk: os1.nextMgrSpk, daa: CLOSE_DAA, covenantId: kaswinCid },
+    managerRedeem: os1.nextMgrRedeem,
+    kaswinCid,
+    fundingUtxos: [fundUtxo('rr-sc', 100_000_000n)],
+    changeSpk: p2pk(wActor.key),
+    profile: rawV3Profile,
+  }));
+  const col0 = await signDraft(buildCollectBatchTx({
+    managerUtxo: { outpoint: { transactionId: sc.txid, index: 0 }, value: MANAGER_DEPOSIT, spk: sc.nextMgrSpk, daa: CLOSE_DAA, covenantId: kaswinCid },
+    managerRedeem: sc.nextMgrRedeem,
+    kaswinCid,
+    shards: [{ shardCid: os0.shardCid, utxo: { outpoint: { transactionId: os0.txid, index: 1 }, value: os0.shardOutVal, spk: os0.initShardSpk, daa: DAA_BASE, covenantId: os0.shardCid }, redeem: os0.initShardRedeem }],
+    fundingUtxos: [],
+    changeSpk: p2pk(wActor.key),
+    fee: 50_000n,
+    profile: rawV3Profile,
+  }));
+  const col1 = await signDraft(buildCollectBatchTx({
+    managerUtxo: { outpoint: { transactionId: col0.txid, index: 0 }, value: MANAGER_DEPOSIT, spk: col0.nextMgrSpk, daa: CLOSE_DAA + 1n, covenantId: kaswinCid },
+    managerRedeem: col0.nextMgrRedeem,
+    kaswinCid,
+    shards: [{ shardCid: os1.shardCid, utxo: { outpoint: { transactionId: os1.txid, index: 1 }, value: os1.shardOutVal, spk: os1.initShardSpk, daa: DAA_BASE, covenantId: os1.shardCid }, redeem: os1.initShardRedeem }],
+    fundingUtxos: [],
+    changeSpk: p2pk(wActor.key),
+    fee: 50_000n,
+    profile: rawV3Profile,
+  }));
+  assert.equal(col1.nextMgrState.role, ROLE.M_SEALED);
+  assert.equal(col1.nextMgrState.batchCount, 2);
+
+  const reroll1 = await signDraft(buildRerollTx({
+    managerUtxo: { outpoint: { transactionId: col1.txid, index: 0 }, value: MANAGER_DEPOSIT, spk: col1.nextMgrSpk, daa: CLOSE_DAA + 2n, covenantId: kaswinCid },
+    managerRedeem: col1.nextMgrRedeem,
+    kaswinCid,
+    fundingUtxos: [fundUtxo('rr-1', 100_000_000n)],
+    changeSpk: p2pk(wActor.key),
+    profile: rawV3Profile,
+  }));
+  const reroll2 = await signDraft(buildRerollTx({
+    managerUtxo: { outpoint: { transactionId: reroll1.txid, index: 0 }, value: MANAGER_DEPOSIT, spk: col1.nextMgrSpk, daa: CLOSE_DAA + 100n, covenantId: kaswinCid },
+    managerRedeem: col1.nextMgrRedeem,
+    kaswinCid,
+    fundingUtxos: [fundUtxo('rr-2', 100_000_000n)],
+    changeSpk: p2pk(wActor.key),
+    profile: rawV3Profile,
+  }));
+
+  const synDraw = await import('../contracts/fixtures.mjs').then(m => m.drawOp({ manager: { utxoDaa: CLOSE_DAA + 100n } }, 0));
+  const preimages = [
+    { batchRaw: col0.batchSummary.batchRaw, sOpenStates: col0.sOpenStatesBytes },
+    { batchRaw: col1.batchSummary.batchRaw, sOpenStates: col1.sOpenStatesBytes },
+  ];
+  const sample = kaswinV3DrawSample({
+    utxoDaa: CLOSE_DAA + 100n,
+    currentDaa: CLOSE_DAA + 100n + DRAW_DELAY_DAA,
+    totalTickets: col1.nextMgrState.totalTickets,
+    proof: synDraw.proof,
+    accessor: synDraw.accessor,
+  });
+  const resolved = resolveKaswinV3DrawWinner(col1.nextMgrState, preimages, sample.ticket);
+  const drawTx = await signDraft(buildDrawTx({
+    managerUtxo: { outpoint: { transactionId: reroll2.txid, index: 0 }, value: MANAGER_DEPOSIT, spk: col1.nextMgrSpk, daa: CLOSE_DAA + 100n, covenantId: kaswinCid },
+    managerRedeem: col1.nextMgrRedeem,
+    kaswinCid,
+    proof: synDraw.proof,
+    resolvedWinner: resolved,
+    fundingUtxos: [fundUtxo('rr-draw', 100_000_000n)],
+    changeSpk: p2pk(wActor.key),
+    profile: rawV3Profile,
+  }));
+
+  const toRestTx = built => ({
+    transaction_id: built.txid,
+    inputs: built.transaction.inputs.map(i => ({
+      previous_outpoint_hash: i.previousOutpoint.transactionId,
+      previous_outpoint_index: i.previousOutpoint.index,
+      signature_script: i.signatureScript,
+    })),
+    outputs: built.transaction.outputs.map(o => ({
+      amount: String(o.value),
+      script_public_key: o.scriptPublicKey.script,
+      script_public_key_version: o.scriptPublicKey.version,
+      covenant_id: o.covenant?.covenantId ?? null,
+    })),
+    is_accepted: true,
+    payload: '',
+  });
+
+  const restMap = new Map([sc, col0, col1, reroll1, reroll2, drawTx].map(t => [t.txid, toRestTx(t)]));
+  const rpcMap = new Map([sc, col0, col1, reroll1, reroll2, drawTx].map(t => [t.txid, toRpcTx(t)]));
+
+  // Synthetic broken-chain cases:
+  // A) COLLECT_BATCH pointing back to an M_SEALED tx (M_SEALED appearing after COLLECT_BATCH)
+  const collectAfterSealedTxid = txidFor('rr-collect-after-sealed');
+  const collectAfterSealedRest = {
+    ...toRestTx(col1),
+    transaction_id: collectAfterSealedTxid,
+    inputs: [
+      { ...toRestTx(col1).inputs[0], previous_outpoint_hash: reroll1.txid },
+      ...toRestTx(col1).inputs.slice(1),
+    ],
+  };
+  restMap.set(collectAfterSealedTxid, collectAfterSealedRest);
+
+  // B) M_SEALED REROLL-witness tx whose output 0 scriptPubKey does not preserve the M_SEALED spk
+  const badOutRerollTxid = txidFor('rr-bad-out0');
+  const badOutRerollRest = {
+    ...toRestTx(reroll1),
+    transaction_id: badOutRerollTxid,
+    outputs: [
+      { ...toRestTx(reroll1).outputs[0], script_public_key: p2pk(wActor.key).script },
+      ...toRestTx(reroll1).outputs.slice(1),
+    ],
+  };
+  restMap.set(badOutRerollTxid, badOutRerollRest);
+
+  // C) Self-loop cycle in M_SEALED REROLL chain
+  const cycleTxid = txidFor('rr-cycle');
+  restMap.set(cycleTxid, {
+    ...toRestTx(reroll1),
+    transaction_id: cycleTxid,
+    inputs: [{ ...toRestTx(reroll1).inputs[0], previous_outpoint_hash: cycleTxid }],
+  });
+
+  const restFetcher = async url => {
+    const m = String(url).match(/\/transactions\/([0-9a-f]{64})/);
+    const row = m ? restMap.get(m[1]) : null;
+    return row
+      ? { ok: true, async json() { return row; } }
+      : { ok: false, status: 404, async json() { return {}; } };
+  };
+
+  function assertRecoveredMatches(collectTxs) {
+    assert.deepEqual(collectTxs.map(t => t.txid), [col0.txid, col1.txid]);
+    const recovered = recoverCollectBatchPreimages({
+      managerState: col1.nextMgrState,
+      collectTxs,
+      profile: rawV3Profile,
+    });
+    assert.equal(recovered.length, 2);
+    assert.deepEqual(recovered[0].batchRaw, col0.batchSummary.batchRaw);
+    assert.deepEqual(recovered[0].sOpenStates, col0.sOpenStatesBytes);
+    assert.deepEqual(recovered[1].batchRaw, col1.batchSummary.batchRaw);
+    assert.deepEqual(recovered[1].sOpenStates, col1.sOpenStatesBytes);
+  }
+
+  // 1) 0 REROLLs -> normal COLLECT_BATCH chain
+  assertRecoveredMatches(await fetchCollectBatchTxsForSealed({
+    sealedTxid: col1.txid,
+    batchCount: 2,
+    rpc: null,
+    restBase: 'https://offline.invalid',
+    fetcher: restFetcher,
+    allowNodeTxRpc: false,
+    profile: rawV3Profile,
+  }));
+
+  // 2) 1 REROLL -> skipped and preimages recovered identically
+  assertRecoveredMatches(await fetchCollectBatchTxsForSealed({
+    sealedTxid: reroll1.txid,
+    batchCount: 2,
+    rpc: null,
+    restBase: 'https://offline.invalid',
+    fetcher: restFetcher,
+    allowNodeTxRpc: false,
+    profile: rawV3Profile,
+  }));
+
+  // 3) Multiple consecutive REROLLs (no KCI, no local cache) -> REST path & node RPC path
+  assertRecoveredMatches(await fetchCollectBatchTxsForSealed({
+    sealedTxid: reroll2.txid,
+    batchCount: 2,
+    rpc: null,
+    restBase: 'https://offline.invalid',
+    fetcher: restFetcher,
+    allowNodeTxRpc: false,
+    profile: rawV3Profile,
+  }));
+
+  const daaByTxid = new Map([
+    [reroll2.txid, CLOSE_DAA + 200n],
+    [reroll1.txid, CLOSE_DAA + 100n],
+    [col1.txid, CLOSE_DAA + 2n],
+    [col0.txid, CLOSE_DAA + 1n],
+  ]);
+  const nodeOnlyRpc = {
+    supportsTxByAccepting: true,
+    async call(method, params) {
+      assert.equal(method, 'getTransactionsByAcceptingBlock');
+      const raw = rpcMap.get(params.transactionIds[0]);
+      if (!raw) throw new Error('NOT_FOUND');
+      return { transactions: [raw] };
+    },
+  };
+  assertRecoveredMatches(await fetchCollectBatchTxsForSealed({
+    sealedTxid: reroll2.txid,
+    sealedDaa: CLOSE_DAA + 200n,
+    batchCount: 2,
+    knownDaaByTxid: daaByTxid,
+    rpc: nodeOnlyRpc,
+    restBase: null,
+    fetcher: async () => { throw new Error('REST_MUST_NOT_BE_CALLED'); },
+    allowNodeTxRpc: true,
+    profile: rawV3Profile,
+  }));
+
+  // 4) Fail-closed cases -> KASWIN_V3_COLLECT_CHAIN_BROKEN
+  await assert.rejects(() => fetchCollectBatchTxsForSealed({
+    sealedTxid: reroll2.txid,
+    batchCount: 2,
+    rpc: null,
+    restBase: 'https://offline.invalid',
+    fetcher: restFetcher,
+    allowNodeTxRpc: false,
+    profile: rawV3Profile,
+    maxRerollHops: 1,
+  }), /KASWIN_V3_COLLECT_CHAIN_BROKEN/);
+
+  await assert.rejects(() => fetchCollectBatchTxsForSealed({
+    sealedTxid: collectAfterSealedTxid,
+    batchCount: 2,
+    rpc: null,
+    restBase: 'https://offline.invalid',
+    fetcher: restFetcher,
+    allowNodeTxRpc: false,
+    profile: rawV3Profile,
+  }), /KASWIN_V3_COLLECT_CHAIN_BROKEN/);
+
+  for (const brokenTxid of [drawTx.txid, badOutRerollTxid, cycleTxid, sc.txid]) {
+    await assert.rejects(() => fetchCollectBatchTxsForSealed({
+      sealedTxid: brokenTxid,
+      batchCount: 2,
+      rpc: null,
+      restBase: 'https://offline.invalid',
+      fetcher: restFetcher,
+      allowNodeTxRpc: false,
+      profile: rawV3Profile,
+    }), /KASWIN_V3_COLLECT_CHAIN_BROKEN/);
+  }
 });

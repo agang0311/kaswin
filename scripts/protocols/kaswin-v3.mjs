@@ -66,6 +66,7 @@ import {
 import {
   discoverKaswinV3Root,
   discoverKaswinV3RoundShards,
+  fetchCollectBatchTxsForSealed,
   fetchCreatingTransaction,
   getUtxosByCovenantIdsPaged,
   recoverCollectBatchPreimages,
@@ -172,27 +173,6 @@ async function fetchTxById({txid, utxoDaa = 0n, rpc, indexer = null, net, fetche
     allowNodeTxRpc: shouldTryCovenantRpc(rpc, indexer) && rpc?.supportsTxByAccepting !== false,
   });
   return fetched.tx;
-}
-
-/** Walk backward along manager input[0] from M_SEALED tx to collect the `batchCount` COLLECT_BATCH txs (no indexer). */
-async function fetchCollectBatchTxsForSealed({sealedTxid, sealedDaa = 0n, batchCount, knownDaaByTxid = null, rpc, indexer = null, net, fetcher = globalThis.fetch}) {
-  const count = Number(batchCount);
-  check(Number.isInteger(count) && count >= 1 && count <= MAX_SHARDS, 'KASWIN_V3_BATCH_COUNT');
-  const reversed = [];
-  let curTxid = String(sealedTxid ?? '').toLowerCase();
-  let curDaa = BigInt(sealedDaa ?? 0n);
-  for (let hop = 0; hop < count; hop++) {
-    check(HASH64.test(curTxid), 'KASWIN_V3_COLLECT_CHAIN_BROKEN');
-    if (curDaa === 0n && knownDaaByTxid instanceof Map && knownDaaByTxid.has(curTxid)) {
-      curDaa = BigInt(knownDaaByTxid.get(curTxid));
-    }
-    const tx = await fetchTxById({txid: curTxid, utxoDaa: curDaa, rpc, indexer, net, fetcher});
-    reversed.push(tx);
-    const prev = tx.inputs?.[0]?.previousOutpoint?.transactionId;
-    curTxid = typeof prev === 'string' ? prev.toLowerCase() : '';
-    curDaa = 0n;
-  }
-  return reversed.reverse();
 }
 
 function shardEntryFromDiscovered(shardCid, s, prev = null) {
@@ -2818,9 +2798,10 @@ export function createKaswinV3Adapter({
             batchCount: mgr.state.batchCount,
             knownDaaByTxid,
             rpc,
-            indexer,
-            net,
+            restBase: restBaseOf(net),
             fetcher,
+            allowNodeTxRpc: shouldTryCovenantRpc(rpc, indexer) && rpc?.supportsTxByAccepting !== false,
+            profile,
           });
           return recoverCollectBatchPreimages({managerState: mgr.state, collectTxs, profile});
         };

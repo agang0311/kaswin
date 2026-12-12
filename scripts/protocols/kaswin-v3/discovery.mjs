@@ -20,6 +20,7 @@ import {
   FACTORY_STRIDE,
   KASWIN_V3_VERSION,
   MAX_BATCH,
+  MAX_SHARDS,
   MIN_DRAW_TICKETS,
   ROLE,
   SELF_CLAIM_WINDOW_DAA,
@@ -595,6 +596,73 @@ export async function discoverKaswinV3RoundShards({
 
   const missingShardCids = ids.filter(cid => !shards.has(cid));
   return {shards, missingShardCids, failedShards, isKas};
+}
+
+/** Walk backward along manager input[0] from M_SEALED tx to collect the `batchCount` COLLECT_BATCH txs (no indexer).
+ *  Skips any leading M_SEALED REROLL (action=2) self-refresh txs before reaching the M_COLLECT -> M_SEALED chain. */
+export async function fetchCollectBatchTxsForSealed({
+  sealedTxid,
+  sealedDaa = 0n,
+  batchCount,
+  knownDaaByTxid = null,
+  rpc = null,
+  restBase = null,
+  fetcher = globalThis.fetch,
+  allowNodeTxRpc = true,
+  profile,
+  maxRerollHops = 64,
+}) {
+  const count = Number(batchCount);
+  check(Number.isInteger(count) && count >= 1 && count <= MAX_SHARDS, 'KASWIN_V3_BATCH_COUNT');
+  check(profile && typeof profile === 'object', 'KASWIN_V3_PROFILE_REQUIRED');
+  const maxRerolls = Number.isInteger(maxRerollHops) && maxRerollHops >= 0 ? maxRerollHops : 64;
+  const reversed = [];
+  const visited = new Set();
+  let curTxid = String(sealedTxid ?? '').toLowerCase();
+  let curDaa = BigInt(sealedDaa ?? 0n);
+  let rerollsSkipped = 0;
+
+  while (reversed.length < count) {
+    check(HASH64.test(curTxid) && !visited.has(curTxid), 'KASWIN_V3_COLLECT_CHAIN_BROKEN');
+    visited.add(curTxid);
+    if (curDaa === 0n && knownDaaByTxid instanceof Map && knownDaaByTxid.has(curTxid)) {
+      curDaa = BigInt(knownDaaByTxid.get(curTxid));
+    }
+    const fetched = await fetchCreatingTransaction({
+      utxo: {outpoint: {transactionId: curTxid, index: 0}, daa: curDaa, utxoDaa: curDaa},
+      rpc,
+      restBase,
+      fetcher,
+      allowNodeTxRpc,
+    });
+    const tx = fetched.tx;
+    const sig0 = String(tx?.inputs?.[0]?.signatureScript ?? '').toLowerCase();
+    check(sig0.length > 0, 'KASWIN_V3_COLLECT_CHAIN_BROKEN');
+    const p0 = scriptPushes(unhex(sig0));
+    check(p0.length >= 2, 'KASWIN_V3_COLLECT_CHAIN_BROKEN');
+    const in0 = verifyKaswinV3Redeem(p0[p0.length - 1], profile, 'manager');
+    if (in0.state.role === ROLE.M_SEALED) {
+      const sameOut0 = !tx?.outputs?.[0]?.spk?.script || tx.outputs[0].spk.script === in0.scriptPubKey.script;
+      const isReroll = reversed.length === 0
+        && sameOut0
+        && p0.length >= 4
+        && scriptNumber(p0[0]) === 2n
+        && p0[1].length === 0
+        && p0[2].length === 0;
+      check(isReroll && rerollsSkipped < maxRerolls, 'KASWIN_V3_COLLECT_CHAIN_BROKEN');
+      rerollsSkipped++;
+    } else if (in0.state.role === ROLE.M_COLLECT) {
+      reversed.push(tx);
+    } else {
+      check(false, 'KASWIN_V3_COLLECT_CHAIN_BROKEN');
+    }
+    if (reversed.length < count) {
+      const prev = tx.inputs?.[0]?.previousOutpoint?.transactionId;
+      curTxid = typeof prev === 'string' ? prev.toLowerCase() : '';
+      curDaa = 0n;
+    }
+  }
+  return reversed.reverse();
 }
 
 /** Indexer-free DRAW preimage recovery: extracts `batchRaw` and `sOpen (0x1103)` states directly from the
